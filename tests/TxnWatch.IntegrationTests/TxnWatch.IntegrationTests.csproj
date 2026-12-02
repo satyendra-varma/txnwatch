@@ -12,4 +12,9 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Testcontainers.Kafka" />
   </ItemGroup>
+
+  <ItemGroup>
+    <!-- KafkaRoundTripTests reads the Kafka image tag from it, so compose and the test can't drift apart. -->
+    <None Include="..\..\docker-compose.yml" Link="docker-compose.yml" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
