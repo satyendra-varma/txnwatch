@@ -1,0 +1,29 @@
+root = true
+
+[*]
+charset = utf-8
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{json,yml,yaml,xml,csproj,props,slnx}]
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[*.cs]
+csharp_style_namespace_declarations = file_scoped:warning
+csharp_prefer_braces = true:warning
+dotnet_style_qualification_for_field = false:warning
+csharp_style_var_for_built_in_types = true:suggestion
+csharp_using_directive_placement = outside_namespace:warning
+dotnet_sort_system_directives_first = true
+
+# IDE0005 (unnecessary using) is only reliable in the build when XML docs are generated; keep it in the IDE.
+dotnet_diagnostic.IDE0005.severity = suggestion
+
+# ConfigureAwait(false) matters in libraries consumed by UI/ASP.NET classic sync contexts.
+# Everything here runs in a generic host with no SynchronizationContext.
+dotnet_diagnostic.CA2007.severity = none

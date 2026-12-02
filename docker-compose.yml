@@ -1,0 +1,101 @@
+# Local Kafka for TxnWatch: one KRaft node, topics provisioned by an init container, Kafka UI.
+# The generator runs on the host (dotnet run) and connects to 127.0.0.1:9092.
+# Every published port is bound to 127.0.0.1 only: plaintext Kafka and an unauthenticated UI must not be
+# reachable from the network.
+# Every setting is explained in BUILD_NOTES.md.
+name: txnwatch
+
+x-kafka-image: &kafka-image apache/kafka:4.4.0
+
+services:
+  kafka:
+    image: *kafka-image
+    container_name: txnwatch-kafka
+    hostname: kafka
+    ports:
+      # Host listener only, IPv4 loopback only. Advertised as 127.0.0.1 rather than "localhost": on Windows
+      # "localhost" resolves to ::1 first, and a client would time out on [::1]:9092 before trying IPv4.
+      - "127.0.0.1:9092:9092"
+    environment:
+      # --- KRaft: this one process is both broker and controller (no ZooKeeper in Kafka 4.x) ---
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      CLUSTER_ID: txnwatch-local-cluster1
+
+      # --- Listeners: where the broker binds vs. the address it hands back to clients ---
+      #   INTERNAL  kafka:29092     other containers (kafka-init, kafka-ui, M2 monitor later)
+      #   EXTERNAL  127.0.0.1:9092  programs on the host (the generator via dotnet run)
+      #   CONTROLLER kafka:9093     KRaft quorum traffic, never published
+      KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+
+      # --- Topics are provisioned, never created on first use (a typo must fail, not create a topic) ---
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+
+      # --- Single broker: internal topics can only have one replica (production: RF 3, min ISR 2) ---
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_SHARE_COORDINATOR_STATE_TOPIC_MIN_ISR: 1
+      # Dev only: don't wait 3 s for more members before the first consumer-group rebalance.
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # 16 GB laptop: fixed 512 MB heap; Kafka leans on the OS page cache, not the heap.
+      KAFKA_HEAP_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+    healthcheck:
+      # A real protocol round-trip, not just an open port. The CLI is a second JVM: give it a small heap.
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 > /dev/null 2>&1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 30s
+      start_interval: 3s
+
+  kafka-init:
+    # Same image as the broker: no second Kafka image on a tight disk.
+    image: *kafka-image
+    container_name: txnwatch-kafka-init
+    depends_on:
+      kafka:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/scripts/create-topics.sh"]
+    environment:
+      BOOTSTRAP_SERVER: kafka:29092
+      KAFKA_HEAP_OPTS: "-Xmx128m"
+    volumes:
+      - ./docker/kafka/create-topics.sh:/scripts/create-topics.sh:ro
+    restart: "no"
+
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    container_name: txnwatch-kafka-ui
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+    ports:
+      # KAFKA_UI_PORT overrides the host port if 8080 is taken: copy .env.example to .env.
+      - "127.0.0.1:${KAFKA_UI_PORT:-8080}:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: txnwatch-local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      DYNAMIC_CONFIG_ENABLED: "false"
+      JAVA_OPTS: "-Xmx256m"
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+volumes:
+  kafka-data:

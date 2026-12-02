@@ -1,2 +1,9 @@
-# Auto detect text files and perform LF normalization
+# Normalize line endings in the repository; Git picks the working-tree style per OS.
 * text=auto
+
+# Shell scripts run inside Linux containers. A Windows checkout would otherwise turn them
+# into CRLF, and `/bin/sh^M: bad interpreter` follows.
+*.sh text eol=lf
+
+# Golden files are compared byte-for-byte by the contract test; keep them identical on every OS.
+**/golden/*.json text eol=lf
