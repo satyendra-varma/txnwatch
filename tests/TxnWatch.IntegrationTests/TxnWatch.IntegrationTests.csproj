@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\TxnWatch.Generator\TxnWatch.Generator.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="Testcontainers.Kafka" />
+  </ItemGroup>
+</Project>

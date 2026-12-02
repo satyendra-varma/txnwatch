@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TxnWatch.Contracts/TxnWatch.Contracts.csproj" />
+    <Project Path="src/TxnWatch.Domain/TxnWatch.Domain.csproj" />
+    <Project Path="src/TxnWatch.Generator/TxnWatch.Generator.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TxnWatch.IntegrationTests/TxnWatch.IntegrationTests.csproj" />
+    <Project Path="tests/TxnWatch.UnitTests/TxnWatch.UnitTests.csproj" />
+  </Folder>
+</Solution>
