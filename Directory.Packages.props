@@ -8,6 +8,7 @@
   <ItemGroup Label="Runtime">
     <PackageVersion Include="Confluent.Kafka" Version="2.16.0" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.15" />
     <!-- Serilog's hosting packages track .NET majors: 11.x depends on Microsoft.Extensions 11.0.0. Stay on the 10.x line for net10.0. -->
     <PackageVersion Include="Serilog.Extensions.Hosting" Version="10.0.0" />
     <PackageVersion Include="Serilog.Settings.Configuration" Version="10.0.1" />

@@ -1,19 +1,23 @@
 using Confluent.Kafka;
-using TxnWatch.Generator.Configuration;
 
-namespace TxnWatch.Generator.Kafka;
+namespace TxnWatch.Kafka;
 
-/// <summary>Every producer setting that differs from librdkafka's defaults, each with a reason in BUILD_NOTES.md.</summary>
-internal static class KafkaProducerConfig
+/// <summary>
+/// The one producer configuration in the solution. The generator's transaction producer and the monitor's
+/// dead-letter producer both start from it, so a key lands on the same partition whoever produces it.
+/// Every setting that differs from librdkafka's defaults has a reason in BUILD_NOTES.md.
+/// </summary>
+public static class KafkaProducerSettings
 {
-    public static ProducerConfig Create(GeneratorOptions options)
+    public static ProducerConfig Create(string bootstrapServers, string clientId)
     {
-        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(bootstrapServers);
+        ArgumentException.ThrowIfNullOrWhiteSpace(clientId);
 
         return new ProducerConfig
         {
-            BootstrapServers = options.BootstrapServers,
-            ClientId = "txnwatch-generator",
+            BootstrapServers = bootstrapServers,
+            ClientId = clientId,
 
             // Leader waits for all in-sync replicas before acknowledging: an acked message survives a broker loss.
             Acks = Acks.All,

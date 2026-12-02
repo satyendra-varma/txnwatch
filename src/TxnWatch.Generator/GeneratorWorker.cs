@@ -5,6 +5,7 @@ using TxnWatch.Contracts;
 using TxnWatch.Generator.Configuration;
 using TxnWatch.Generator.Kafka;
 using TxnWatch.Generator.Traffic;
+using TxnWatch.Kafka;
 
 namespace TxnWatch.Generator;
 

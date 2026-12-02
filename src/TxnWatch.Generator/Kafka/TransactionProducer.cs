@@ -1,4 +1,3 @@
-using System.Text;
 using Confluent.Kafka;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -6,6 +5,7 @@ using Microsoft.Extensions.Options;
 using TxnWatch.Contracts;
 using TxnWatch.Domain;
 using TxnWatch.Generator.Configuration;
+using TxnWatch.Kafka;
 
 namespace TxnWatch.Generator.Kafka;
 
@@ -31,7 +31,7 @@ internal sealed class TransactionProducer : IDisposable
         Topic = options.Value.Topic;
         onDelivery = OnDelivery;
 
-        producer = new ProducerBuilder<string, TransactionEvent>(KafkaProducerConfig.Create(options.Value))
+        producer = new ProducerBuilder<string, TransactionEvent>(KafkaProducerSettings.Create(options.Value.BootstrapServers, "txnwatch-generator"))
             .SetValueSerializer(new TransactionEventSerializer())
             .SetErrorHandler(OnError)
             .SetLogHandler(OnLog)
@@ -47,27 +47,7 @@ internal sealed class TransactionProducer : IDisposable
     /// Fails fast on misconfiguration, tolerates outages: a missing topic is a config error (stop),
     /// an unreachable broker is transient (the client keeps retrying).
     /// </summary>
-    public TopicCheckResult CheckTopic(TimeSpan timeout)
-    {
-        using var admin = new DependentAdminClientBuilder(producer.Handle).Build();
-        try
-        {
-            var metadata = admin.GetMetadata(Topic, timeout);
-            var topic = metadata.Topics.FirstOrDefault(t => t.Topic == Topic);
-
-            return topic switch
-            {
-                null => new TopicCheckResult(TopicStatus.Missing),
-                { Error.Code: ErrorCode.UnknownTopicOrPart } => new TopicCheckResult(TopicStatus.Missing),
-                { Error.IsError: true } => new TopicCheckResult(TopicStatus.Error, Reason: topic.Error.Reason),
-                _ => new TopicCheckResult(TopicStatus.Exists, topic.Partitions.Count),
-            };
-        }
-        catch (KafkaException ex)
-        {
-            return new TopicCheckResult(TopicStatus.BrokerUnreachable, Reason: ex.Error.Reason);
-        }
-    }
+    public TopicCheckResult CheckTopic(TimeSpan timeout) => TopicProbe.Check(producer.Handle, Topic, timeout);
 
     /// <summary>
     /// Hands one transaction to the client without waiting for the broker: the outcome arrives in the
@@ -135,11 +115,9 @@ internal sealed class TransactionProducer : IDisposable
         // The key decides the partition: one account, one partition, in order.
         Key = transaction.AccountId,
         Value = TransactionEventMapper.ToEvent(transaction),
-        Headers = new Headers
-        {
-            { MessageHeaders.TraceParent, Encoding.ASCII.GetBytes(TraceParent.NewRoot()) },
-            { MessageHeaders.DemoScenario, Encoding.ASCII.GetBytes(scenario) },
-        },
+        Headers = new Headers()
+            .AddString(MessageHeaders.TraceParent, TraceParent.NewRoot())
+            .AddString(MessageHeaders.DemoScenario, scenario),
 
         // Timestamp left unset: Kafka stamps CreateTime (publish time). Event time travels in occurredAt.
     };
@@ -148,9 +126,7 @@ internal sealed class TransactionProducer : IDisposable
     private void OnDelivery(DeliveryReport<string, TransactionEvent> report)
     {
         var value = report.Message.Value;
-        var scenario = report.Message.Headers.TryGetLastBytes(MessageHeaders.DemoScenario, out var bytes)
-            ? Encoding.ASCII.GetString(bytes)
-            : ScenarioNames.None;
+        var scenario = report.Message.Headers.GetLastString(MessageHeaders.DemoScenario) ?? ScenarioNames.None;
 
         if (report.Error.IsError)
         {
@@ -177,27 +153,14 @@ internal sealed class TransactionProducer : IDisposable
         }
 
         // Non-fatal errors (broker down, connection refused) are retried by the client automatically.
-        var level = error.Code is ErrorCode.Local_AllBrokersDown or ErrorCode.Local_Transport ? LogLevel.Error : LogLevel.Warning;
+        // The level is the decision itself, so it's computed before the call (CA1873).
+        var level = KafkaClientLogging.ToLogLevel(error);
         logger.KafkaClientError(level, error.Code, error.Reason);
     }
 
     private void OnLog(IProducer<string, TransactionEvent> _, LogMessage message)
     {
-        var level = message.Level switch
-        {
-            SyslogLevel.Emergency or SyslogLevel.Alert or SyslogLevel.Critical => LogLevel.Critical,
-            SyslogLevel.Error => LogLevel.Error,
-            SyslogLevel.Warning => LogLevel.Warning,
-            SyslogLevel.Notice or SyslogLevel.Info => LogLevel.Information,
-            _ => LogLevel.Debug,
-        };
-
-        // Connection failures already arrive through the error handler; keep librdkafka's own copy quieter.
-        if (level == LogLevel.Error && message.Facility == "FAIL")
-        {
-            level = LogLevel.Debug;
-        }
-
+        var level = KafkaClientLogging.ToLogLevel(message);
         logger.Librdkafka(level, message.Facility, message.Message);
     }
 }

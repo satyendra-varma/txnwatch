@@ -9,6 +9,7 @@ using TxnWatch.Contracts;
 using TxnWatch.Domain;
 using TxnWatch.Generator.Configuration;
 using TxnWatch.Generator.Kafka;
+using TxnWatch.Kafka;
 using Xunit;
 
 namespace TxnWatch.IntegrationTests;

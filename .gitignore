@@ -2,6 +2,8 @@
 bin/
 obj/
 artifacts/
+# Sub-agents build here (dotnet build --artifacts-path .artifacts/<agent>) so parallel builds don't share bin/obj.
+.artifacts/
 TestResults/
 
 # IDEs
