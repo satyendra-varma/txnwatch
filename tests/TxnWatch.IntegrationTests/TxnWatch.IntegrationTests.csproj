@@ -14,7 +14,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- KafkaRoundTripTests reads the Kafka image tag from it, so compose and the test can't drift apart. -->
+    <!-- ComposeImages reads the Kafka and PostgreSQL image tags from it, so compose and the tests can't drift apart. -->
     <None Include="..\..\docker-compose.yml" Link="docker-compose.yml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -24,7 +24,7 @@ public sealed partial class KafkaRoundTripTests : IAsyncLifetime
 {
     // Read from docker-compose.yml (copied next to this assembly), so the test always runs the broker
     // version local dev runs, and there is one Kafka image on disk, not two.
-    private static readonly string KafkaImage = ReadKafkaImageFromCompose();
+    private static readonly string KafkaImage = ComposeImages.Kafka;
     private const string Topic = Topics.Transactions;
     private const int PartitionCount = 3;
     private const string TargetAccount = "DEMO-INTEGRATION";
@@ -161,18 +161,6 @@ public sealed partial class KafkaRoundTripTests : IAsyncLifetime
             ? Encoding.ASCII.GetString(bytes)
             : throw new Xunit.Sdk.XunitException($"Header '{name}' missing on offset {result.TopicPartitionOffset}.");
 
-    private static string ReadKafkaImageFromCompose()
-    {
-        var path = Path.Combine(AppContext.BaseDirectory, "docker-compose.yml");
-        var match = KafkaImageAnchor().Match(File.ReadAllText(path));
-        return match.Success
-            ? match.Groups["image"].Value
-            : throw new InvalidOperationException($"No 'x-kafka-image: &kafka-image <image>' line in {path}.");
-    }
-
     [GeneratedRegex("^00-[0-9a-f]{32}-[0-9a-f]{16}-01$")]
     private static partial Regex TraceParentPattern();
-
-    [GeneratedRegex(@"^x-kafka-image:\s*&kafka-image\s+(?<image>\S+)\s*$", RegexOptions.Multiline)]
-    private static partial Regex KafkaImageAnchor();
 }
