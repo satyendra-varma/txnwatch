@@ -106,8 +106,9 @@ public sealed partial class KafkaRoundTripTests : IAsyncLifetime
         var result = new List<(Transaction, string)>();
         var other = 0;
 
-        // Target account every third message, others in between: order must survive interleaving.
-        for (var i = 0; result.Count(x => x.Item1.AccountId == TargetAccount) < TargetMessages; i++)
+        // 60 messages: the target account every third message (20), 30 other accounts in between (40).
+        // Order must survive the interleaving.
+        for (var i = 0; i < TargetMessages * 3; i++)
         {
             var isTarget = i % 3 == 0;
             var accountId = isTarget ? TargetAccount : $"ACC-{(other++ % OtherAccounts) + 1:D6}";
