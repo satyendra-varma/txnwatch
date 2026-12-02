@@ -1,3 +1,4 @@
+using TxnWatch.Domain.Rules;
 using TxnWatch.UnitTests.Rules;
 using TxnWatch.UnitTests.Support;
 
@@ -7,20 +8,22 @@ public class ScenarioRuleTests
 {
     [Theory]
     [MemberData(nameof(ScenarioTestData.ScenarioSeeds), MemberType = typeof(ScenarioTestData))]
-    public void Build_AnyScenario_FiresExactlyItsOwnRuleOrNothing(string scenario, int seed)
+    public void Build_AnyScenario_FiresExactlyItsOwnRuleOnTheLastTransactionOrNothing(string scenario, int seed)
     {
         var batch = ScenarioTestData.Build(scenario, seed);
 
-        var fired = ReferenceAmlRules.Evaluate(batch.Transactions, Samples.HighRisk);
+        var raised = MonitorReplay.Run(AmlRuleEngine.CreateDefault(Samples.HighRisk), batch.Transactions);
 
         var expected = ScenarioTestData.ExpectedRule(scenario);
-        if (expected is { } rule)
+        if (expected is null)
         {
-            Assert.Equal([rule], fired);
+            Assert.Empty(raised);
+            return;
         }
-        else
-        {
-            Assert.Empty(fired);
-        }
+
+        var only = Assert.Single(raised);
+        Assert.Equal(expected, only.Alert.RuleId);
+        Assert.Equal(batch.Transactions[^1].TransactionId, only.Alert.TransactionId);
+        Assert.Equal(batch.Transactions[^1].TransactionId, only.Transaction.TransactionId);
     }
 }

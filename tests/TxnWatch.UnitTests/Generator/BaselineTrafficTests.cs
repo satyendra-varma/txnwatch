@@ -1,4 +1,5 @@
 using TxnWatch.Domain;
+using TxnWatch.Domain.Rules;
 using TxnWatch.Generator.Traffic;
 using TxnWatch.UnitTests.Rules;
 using TxnWatch.UnitTests.Support;
@@ -29,7 +30,7 @@ public class BaselineTrafficTests
     [InlineData(3)]
     public void Next_FiveMessagesPerSecond_NeverFiresAnyRule(int seed)
     {
-        var fired = ReferenceAmlRules.Evaluate(Generate(seed), Samples.HighRisk);
+        var fired = MonitorReplay.Run(AmlRuleEngine.CreateDefault(Samples.HighRisk), Generate(seed));
 
         Assert.Empty(fired);
     }
