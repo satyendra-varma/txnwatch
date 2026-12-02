@@ -67,6 +67,19 @@ public class GeneratorOptionsValidatorTests
     }
 
     [Fact]
+    public void Validate_AccountsExactlyAtMinimumForRate_SucceedsAndOneFewerFails()
+    {
+        // 240 accounts per msg/s: 5 msg/s needs 1,200.
+        var o = Samples.ValidOptions();
+        o.MessagesPerSecond = 5;
+        o.NumberOfAccounts = 1_200;
+        Assert.True(Validator.Validate(name: null, o).Succeeded);
+
+        o.NumberOfAccounts = 1_199;
+        AssertFailsMentioning(o, "NumberOfAccounts");
+    }
+
+    [Fact]
     public void Validate_InjectionRatesSumAboveHalf_FailsMentioningInjectionRates()
     {
         var o = Samples.ValidOptions();
