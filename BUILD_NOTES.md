@@ -104,22 +104,48 @@ The one-sentence version: RabbitMQ is a **smart broker that routes and deletes m
   | Listener | Binds | Advertised as | Used by |
   |---|---|---|---|
   | `INTERNAL` | `0.0.0.0:29092` | `kafka:29092` | other containers (kafka-init, kafka-ui, M2 monitor later) |
-  | `EXTERNAL` | `0.0.0.0:9092` | `localhost:9092` | programs on the host (`dotnet run`) |
+  | `EXTERNAL` | `0.0.0.0:9092` | `127.0.0.1:9092` | programs on the host (`dotnet run`) |
   | `CONTROLLER` | `0.0.0.0:9093` | not advertised | KRaft quorum only; never published |
 
 - **Why:** A Kafka client connects twice. First it contacts any **bootstrap** server and asks for metadata. The
   broker answers with its **advertised** address for that listener. Then the client reconnects to *that* address
   for everything else. With one listener advertised as `kafka:9092`, the host's first connection works, but the
-  second fails: `kafka` doesn't resolve on Windows. Advertise `localhost:9092` instead, and Kafka UI inside Docker
-  would connect to *its own* localhost. Each kind of client needs a listener that advertises an address valid
-  from where that client runs. `listeners` is where the broker binds. `advertised.listeners` is what it tells
-  clients. `inter.broker.listener.name=INTERNAL` says which one brokers use among themselves.
-- **Port publishing:** `127.0.0.1:9092` and `[::1]:9092`, loopback only. An unauthenticated, plaintext broker
-  shouldn't be reachable from the LAN. Both address families are published because on Windows `localhost` resolves
-  to `::1` first. With only the IPv4 binding, librdkafka spent ~2 s timing out on `[::1]:9092` and logged two
-  connection errors at every start, before falling back to IPv4. I saw it and fixed it here.
+  second fails: `kafka` doesn't resolve on Windows. Advertise `127.0.0.1:9092` instead, and Kafka UI inside Docker
+  would connect to *its own* loopback. Each kind of client needs a listener that advertises an address valid
+  from where that client runs. `listeners` is where the broker binds *inside* the container (`0.0.0.0` there is
+  the container's network, not your LAN). `advertised.listeners` is what it tells clients.
+  `inter.broker.listener.name=INTERNAL` says which one brokers use among themselves.
 - **Simplification:** PLAINTEXT, no authentication. Production uses SASL (OAUTHBEARER/SCRAM) over TLS, with ACLs per
   service principal.
+
+### `127.0.0.1`, not `localhost` (Windows resolves `localhost` to `::1` first)
+- **What:** The broker advertises `EXTERNAL://127.0.0.1:9092`, the generator's default `BootstrapServers` is
+  `127.0.0.1:9092`, and compose has a single port binding for Kafka, `127.0.0.1:9092:9092`.
+- **The problem:** Windows resolves `localhost` to `::1` (IPv6) *before* `127.0.0.1`, and librdkafka tries the
+  addresses in that order. The port was only published on IPv4, so with `localhost` the first attempt went to
+  `[::1]:9092` and failed. At every start, librdkafka logged two connection errors and lost about 2 s before it fell
+  back to IPv4. Browsers hide this (they race both addresses); Kafka clients don't.
+- **Rejected fix 1, also publish `[::1]:9092`:** my first attempt. It's fragile: on a machine with IPv6 disabled,
+  Docker can't bind `[::1]` and `docker compose up` fails for `kafka`. The repo is public, so it has to start on
+  machines I haven't seen.
+- **Rejected fix 2, `BrokerAddressFamily = V4` in the producer:** it works, but only for this one client. Every
+  other host-side client (M2's monitor under `dotnet run`, a Kafka CLI or Java client on the host) would need its own
+  setting. A literal IPv4 address in `advertised.listeners` fixes it at the source: there's no name left to resolve.
+- **Verified:** after the change, a generator start logs no IPv6 errors and finds the topic in about 0.1 s.
+- **Caveat:** if you override `BootstrapServers` to `localhost:9092`, the *bootstrap* connection can still hit `::1`
+  first. Every connection after it uses the advertised `127.0.0.1:9092`.
+
+### Published ports are bound to `127.0.0.1` only
+- **What:** Kafka `127.0.0.1:9092`, Kafka UI `127.0.0.1:${KAFKA_UI_PORT:-8080}`. The internal listener (29092) and
+  the controller (9093) aren't published at all.
+- **Why:** The broker is plaintext with no authentication, and Kafka UI has no login and can produce and delete
+  messages. A short `"9092:9092"` binds on **all** interfaces, which would offer both to anyone on the same network.
+- **Verified:** `Get-NetTCPConnection -State Listen` shows Docker listening on `127.0.0.1:9092` and
+  `127.0.0.1:8081` only (8081 from `.env`, see Kafka UI below).
+- **Not covered:** the Testcontainers integration test starts its own throwaway broker (and Testcontainers' Ryuk
+  cleanup container) on random high ports. Docker publishes those on all interfaces (`::`), its default when no host
+  IP is given. I watched them appear and disappear during a run: about 11 s, test data only. To change Docker's
+  default for every container on a machine, set `"ip": "127.0.0.1"` in Docker Desktop → Settings → Docker Engine.
 
 ### Topics are provisioned, never auto-created
 - **What:** `auto.create.topics.enable=false` on the broker, **and** `allow.auto.create.topics=false` on the producer.
@@ -168,7 +194,9 @@ The one-sentence version: RabbitMQ is a **smart broker that routes and deletes m
   maintained continuation; its README says it carries that project forward. Its latest release, v1.5.1, came out in November 2026. Pinned tag, read-only config
   (`DYNAMIC_CONFIG_ENABLED=false`), loopback-only port.
 - **Host port:** `127.0.0.1:${KAFKA_UI_PORT:-8080}`. On the build machine, 8080 was already taken by a local `httpd`,
-  so the port can be overridden without editing the file.
+  so the port can be overridden without editing the compose file: `Copy-Item .env.example .env` gives
+  `KAFKA_UI_PORT=8081`. Compose reads `.env` from the project folder by itself, and `.env` is git-ignored, so each
+  machine keeps its own.
 - **Simplification:** No login. Kafka UI can produce and delete messages, so a shared environment would put it
   behind SSO with read-only roles.
 
@@ -329,17 +357,50 @@ that *is* changed has a reason in `KafkaProducerConfig.cs` and above.
   fire. The test would then fail for the wrong reason. Running a demo twice must not add up across runs either
   (2 + 2 structuring deposits = 4).
 
-### Normal traffic can't trigger a rule
-- **What:**
-  - Cash ≤ $3,000, far below the $8,000 structuring floor.
-  - Counterparties are home (CA) or foreign countries minus the configured list.
-  - At most **5 transactions per account in any 10-minute window**: half the velocity limit, with a window that
-    counts a transaction exactly 10 minutes old as inside, so it holds whichever boundary convention M2 picks.
-  - Startup validation requires `NumberOfAccounts ≥ 240 × MessagesPerSecond`, so demand uses at most half of that capacity.
-- **Why:** Every rule hit in M2 should trace back to an injected scenario. Otherwise "what did the monitor catch" is noisy.
-  A unit test runs a reference implementation of the 4 rules over 20,000 normal transactions (3 seeds) and expects no hits.
-- **Simplification:** Real traffic has no such guarantees. That's the point of M2. The guarantee exists so the
-  demo can be measured.
+### Normal traffic is engineered never to trigger a rule
+- **Plainly:** the normal traffic (`ACC-` accounts) is built so that it **cannot** fire any of the four rules.
+  Every alert M2 raises will come from an injected scenario. So M2's alert numbers only show whether it catches
+  the planted patterns and stays quiet on the near-misses. **They say nothing about real-world false-positive
+  rates.** Real customers make legitimate $12,000 cash deposits, pay suppliers in listed countries and have busy
+  days, and that's where real false positives come from. None of that is in this data, on purpose.
+- **Why build it that way:** so "what did the monitor catch" has an exact answer key (`x-demo-scenario`). Measuring
+  false positives would need realistic messy traffic and labels for it. That's a separate exercise, not planned.
+- **How (by construction, not by filtering afterwards):**
+  - Cash ≤ $3,000, far below the $8,000 structuring floor and the $10,000 large-cash threshold.
+  - Counterparties are home (CA) or foreign countries minus the configured list. Validation rejects a list that
+    contains CA.
+  - At most **5 transactions per account in any 10-minute window**, half the velocity limit. See next.
+- **Tested:** a reference implementation of the 4 rules runs over 20,000 normal transactions (3 seeds) and must
+  find nothing.
+
+### How "at most 5 per account per 10 minutes" is enforced
+- **Mechanism:** `BaselineTraffic` keeps, for each normal account, a queue of the event times of its transactions in
+  the last 10 minutes. To place a normal transaction it picks an account, drops timestamps *strictly* older than
+  now − 10 min, and uses the account only if fewer than 5 remain (then records the new time). A transaction
+  exactly 10 minutes old still counts, so the cap holds whichever boundary convention M2 picks.
+  - It tries up to 64 random accounts first. With valid settings at most about half the slots are in use, so the
+    first or second try almost always works.
+  - Then it scans every account once, from a random start. If any account has room, it's found.
+  - If none has room, it **throws** instead of sending a sixth. The cap is never exceeded; the generator would stop
+    first.
+- **It depends on rate and accounts, so startup validation enforces it.** Each account offers 5 slots per 10
+  minutes, `5 × NumberOfAccounts` in total. The loop's token budget lets through at most about
+  `600 × MessagesPerSecond` transactions in any 10 minutes, plus a small burst (a full budget of
+  `max(rate, 1) + 1` and an 11-message velocity scenario overdrawing it by 10). Normal traffic is part of that.
+  - Just fitting needs `NumberOfAccounts ≥ ~120 × MessagesPerSecond`.
+  - `ValidateOnStart` requires **`NumberOfAccounts ≥ 240 × MessagesPerSecond`** (and at least 10): twice that, so
+    normal traffic uses at most about half the slots and random picks stay cheap. Worked through, every combination
+    the validator accepts fits, including tiny rates where the 10-account minimum takes over.
+  - Example: 5 msg/s needs at least 1,200 accounts (appsettings uses 2,000). With 1,199 the app exits at startup
+    with exit code 1 and a message naming `NumberOfAccounts`.
+- **Tested:** no account gets a 6th transaction within 10 minutes over 20,000 transactions at 5 msg/s on exactly
+  1,200 accounts. In another test, 1,000 accounts are filled to exactly 5 at one instant (all 5,000 slots, which
+  forces the scan fallback). The next pick throws, still throws exactly 10 minutes later, and succeeds one tick
+  after that. The validator test checks 1,200 passes and 1,199 fails at 5 msg/s.
+- **Limit: the history is per process.** It lives in memory. A restart within 10 minutes starts from zero, so an
+  account can reach 5 + 5 = 10, still not over the limit. That's why the cap is half the limit and not 10. Three
+  runs inside 10 minutes, or two generators running at the same time, could push an `ACC-` account to 11 and fire
+  velocity. Demo and injected scenarios use their own new `DEMO-`/`INJ-` accounts and don't touch `ACC-` ones.
 
 ### Injection rates and seed
 - **What:** `InjectionRates` maps scenario name → probability that a generated item is that scenario. Unknown names
@@ -371,17 +432,35 @@ that *is* changed has a reason in `KafkaProducerConfig.cs` and above.
 
 ## Tests and CI
 
-- **Unit tests (xUnit v3, plain `Assert`; 700 tests):**
+- **Size, counted honestly:** **84 test methods** (83 unit, 1 integration). Some are xUnit theories that run once per
+  input, so they expand to **703 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
+  through the scenario builder; the case count mostly measures seeds, not separate behaviours.
+
+  | Test class | Methods | Cases | What it covers |
+  |---|---:|---:|---|
+  | `ScenarioRuleTests` | 1 | 200 | 8 scenarios × 25 seeds: each trigger fires exactly its own rule and each near-miss fires none, judged by the reference oracle |
+  | `ScenarioShapeTests` | 10 | 401 | the exact shape of each of the 8 scenarios in literals ($10,000.00, $9,999.99, 3/2 deposits, 11/10 payments; 8 methods × 25 seeds); common invariants (UTC, ascending `occurredAt`, scale 2, UUIDv7; 8 × 25); same seed gives the same amounts and times (1) |
+  | `ScenarioCatalogTests` | 6 | 6 | 8 entries, unique names matching the `ScenarioNames` constants, lookup by name |
+  | `ReferenceAmlRulesTests` | 12 | 13 | the test-only oracle itself, at each boundary: $10,000.00 vs $9,999.99, cash vs non-cash, band edges, 24 h vs 25 h, 10 vs 11 in 10 min, listed vs unlisted country, accounts don't combine |
+  | `BaselineTrafficTests` | 4 | 6 | normal traffic fires no rule (3 seeds × 20,000 transactions); stays inside its limits; never a 6th transaction within 10 minutes; throws rather than exceed the cap when every account is full |
+  | `TrafficSourceTests` | 4 | 4 | a seed repeats a run, different seeds differ, zero rates give only normal traffic, injected batches use `INJ-` accounts |
+  | `ScenarioAccountIdsTests` | 6 | 6 | `DEMO-`/`INJ-` prefixes, no duplicates in 10,000, never shaped like `ACC-` ids, zero padding |
+  | `GeneratorOptionsValidatorTests` | 11 | 11 | appsettings values pass; accounts vs. rate at the exact boundary; bad countries, rates, injection keys and flush timeout each fail naming the setting |
+  | `CommandLineTests` | 5 | 5 | splitting `demo` arguments from host overrides |
+  | `TransactionEventMapperTests` | 7 | 13 | every Domain enum member maps to the same-named wire member, the enum counts match, every field is copied, `schemaVersion` 1 |
+  | `TransactionEventContractTests` | 7 | 16 | golden file byte for byte and read back; `0.3` stays `0.3`; amount digits and scale round-trip (3); unknown fields ignored; offsets normalised to UTC; 8 invalid messages rejected |
+  | `TransactionTests` (Domain) | 10 | 21 | constructor guards (id, account, amount, currency, country, UTC offset, enums) and `IsCash` |
+  | `KafkaRoundTripTests` (integration) | 1 | 1 | a real broker, see below |
+  | **Total** | **84** | **703** | |
+
+- **Unit test design (xUnit v3, plain `Assert`):**
   - A test-only **reference oracle** implements the 4 rules with **literal** thresholds, deliberately not using
     `AmlThresholds`. If someone edits a constant, the generator and its tests can't drift together unnoticed.
-  - Each trigger scenario must fire exactly its own rule, and each near-miss none, across 25 seeds.
-  - Shape assertions use literals ($10,000.00, $9,999.99, 3/2 deposits, 11/10 payments).
-  - Common invariants: UTC, ascending `occurredAt`, scale 2, UUIDv7.
-  - Normal traffic fires no rule.
-  - The golden contract file, strict-reader cases, the mapper, the options validator and the command-line parser.
+  - Shape assertions use literals too, never the generator's own constants.
 - **Integration test (Testcontainers.Kafka 4.17, one test):**
-  - Starts `apache/kafka:4.4.0`, the **same image as docker-compose**, so there's no second Kafka image on a tight
-    disk. The module detects Apache images and configures KRaft itself.
+  - Runs the **same image as docker-compose**: it reads the tag from the `x-kafka-image` anchor in
+    `docker-compose.yml`, which the test project copies next to its assembly. The two can't drift, and there's no
+    second Kafka image on a tight disk. The module detects Apache images and configures KRaft itself.
   - Produces 20 messages for one account interleaved with 40 for 30 others, through the generator's real producer.
   - Asserts one partition per account, production order, Java-compatible partitioning, the JSON round-trip with
     `schemaVersion` 1, both headers, and unique `traceparent`s.
@@ -395,7 +474,8 @@ that *is* changed has a reason in `KafkaProducerConfig.cs` and above.
 
 ## Verified on this machine
 
-Windows 11, Docker Desktop 29.5.3, SDK 10.0.404, on 2026-12-01:
+Windows 11, Docker Desktop 29.5.3, SDK 10.0.404, on 2026-12-01; the last four rows re-checked on 2026-12-02 after the
+switch to `127.0.0.1`:
 
 | Check | Result |
 |---|---|
@@ -407,7 +487,10 @@ Windows 11, Docker Desktop 29.5.3, SDK 10.0.404, on 2026-12-01:
 | Demo | all 8 scenarios print AccountId, TransactionIds, partition, offset; exit code 0 |
 | Broker stop/start | errors logged, no crash; 115 messages buffered during a 28 s outage, all delivered after restart |
 | Ctrl+C | `Flushing 0 in-flight messages` → `Produced 163, delivered 163, failed 0, undelivered 0` |
-| `dotnet test` | 701 passed (700 unit + 1 Testcontainers) |
+| Ports | `Get-NetTCPConnection`: Docker listens on `127.0.0.1:9092` and `127.0.0.1:8081` (from `.env`) only |
+| Generator start | `BootstrapServers 127.0.0.1:9092`: no IPv6 errors, topic found in ~0.1 s, 67 delivered in a 14 s run |
+| Invalid config | `--Generator:NumberOfAccounts 1199` at 5 msg/s: exit code 1, message names `NumberOfAccounts` and the 1,200 minimum |
+| `dotnet test --solution TxnWatch.slnx -c Release` | 84 test methods, 703 cases once theories expand: all passed; Release build 0 warnings |
 
 ---
 
