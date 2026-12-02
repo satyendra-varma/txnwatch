@@ -1,5 +1,7 @@
 # Local Kafka for TxnWatch: one KRaft node, topics provisioned by an init container, Kafka UI.
-# The generator runs on the host (dotnet run) and connects to localhost:9092.
+# The generator runs on the host (dotnet run) and connects to 127.0.0.1:9092.
+# Every published port is bound to 127.0.0.1 only: plaintext Kafka and an unauthenticated UI must not be
+# reachable from the network.
 # Every setting is explained in BUILD_NOTES.md.
 name: txnwatch
 
@@ -11,11 +13,9 @@ services:
     container_name: txnwatch-kafka
     hostname: kafka
     ports:
-      # Host listener only, bound to loopback (an unauthenticated plaintext broker shouldn't be on the LAN).
-      # Both loopbacks: on Windows "localhost" resolves to ::1 first; without the IPv6 binding librdkafka
-      # times out on [::1]:9092 for ~2 s and logs connection errors before falling back to 127.0.0.1.
+      # Host listener only, IPv4 loopback only. Advertised as 127.0.0.1 rather than "localhost": on Windows
+      # "localhost" resolves to ::1 first, and a client would time out on [::1]:9092 before trying IPv4.
       - "127.0.0.1:9092:9092"
-      - "[::1]:9092:9092"
     environment:
       # --- KRaft: this one process is both broker and controller (no ZooKeeper in Kafka 4.x) ---
       KAFKA_NODE_ID: 1
@@ -26,10 +26,10 @@ services:
 
       # --- Listeners: where the broker binds vs. the address it hands back to clients ---
       #   INTERNAL  kafka:29092     other containers (kafka-init, kafka-ui, M2 monitor later)
-      #   EXTERNAL  localhost:9092  programs on the host (the generator via dotnet run)
+      #   EXTERNAL  127.0.0.1:9092  programs on the host (the generator via dotnet run)
       #   CONTROLLER kafka:9093     KRaft quorum traffic, never published
       KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
       KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
 
@@ -85,7 +85,7 @@ services:
       kafka-init:
         condition: service_completed_successfully
     ports:
-      # KAFKA_UI_PORT overrides the host port if 8080 is taken (e.g. KAFKA_UI_PORT=8081 in a .env file).
+      # KAFKA_UI_PORT overrides the host port if 8080 is taken: copy .env.example to .env.
       - "127.0.0.1:${KAFKA_UI_PORT:-8080}:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: txnwatch-local

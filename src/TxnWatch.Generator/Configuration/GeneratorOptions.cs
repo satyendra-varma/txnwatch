@@ -7,7 +7,8 @@ internal sealed class GeneratorOptions
 {
     public const string SectionName = "Generator";
 
-    public string BootstrapServers { get; set; } = "localhost:9092";
+    /// <summary>127.0.0.1, not "localhost": see BUILD_NOTES (Windows resolves localhost to ::1 first).</summary>
+    public string BootstrapServers { get; set; } = "127.0.0.1:9092";
 
     public string Topic { get; set; } = Topics.Transactions;
 

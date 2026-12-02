@@ -77,7 +77,7 @@ internal sealed class DemoCommand(TransactionProducer producer, IOptions<Generat
             producer.Flush(o.FlushTimeout);
         }
 
-        output.WriteLine("Find a message: Kafka UI http://localhost:8080 > Topics > transactions > Messages, filter by Key = the AccountId above.");
+        output.WriteLine($"Find them in Kafka UI: http://localhost:8080 (or the KAFKA_UI_PORT in your .env) > Topics > {o.Topic} > Messages, search for the AccountId above.");
         return 0;
     }
 

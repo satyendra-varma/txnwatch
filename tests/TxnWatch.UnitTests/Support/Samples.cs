@@ -20,7 +20,7 @@ internal static class Samples
     {
         var o = new GeneratorOptions
         {
-            BootstrapServers = "localhost:9092",
+            BootstrapServers = "127.0.0.1:9092",
             Topic = "transactions",
             MessagesPerSecond = 5,
             NumberOfAccounts = 2000,
