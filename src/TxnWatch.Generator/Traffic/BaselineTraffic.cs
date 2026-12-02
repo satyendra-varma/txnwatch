@@ -78,7 +78,9 @@ internal sealed class BaselineTraffic
                 recentByAccount[accountId] = recent;
             }
 
-            while (recent.Count > 0 && recent.Peek() <= windowStart)
+            // Strictly older than the window only: a transaction exactly 10 minutes old still counts,
+            // so the cap holds whether M2 treats the window boundary as inclusive or exclusive.
+            while (recent.Count > 0 && recent.Peek() < windowStart)
             {
                 recent.Dequeue();
             }
