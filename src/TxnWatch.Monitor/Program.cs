@@ -4,6 +4,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Serilog;
 using TxnWatch.Monitor;
+using TxnWatch.Monitor.Configuration;
 using TxnWatch.Monitor.Persistence;
 
 // Bootstrap logger: catches failures before configuration is read (e.g. invalid appsettings).
@@ -19,11 +20,9 @@ try
         .ReadFrom.Configuration(builder.Configuration)
         .ReadFrom.Services(services));
 
-    builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = TimeSpan.FromSeconds(30));
-    builder.Services.AddMonitorPersistence(builder.Configuration);
-
-    // Hosted services start in registration order: the schema is ready before anything consumes.
-    builder.Services.AddHostedService<DatabaseInitializer>();
+    builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = MonitorOptionsValidator.ShutdownTimeout);
+    builder.Services.AddMonitor(builder.Configuration);
+    builder.Services.AddMonitorWorker();
 
     using var host = builder.Build();
     await host.RunAsync();

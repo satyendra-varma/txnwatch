@@ -31,4 +31,47 @@ public static class TransactionEventJson
 
         return value;
     }
+
+    /// <summary>
+    /// Reads only the top-level <c>schemaVersion</c>, without deserializing the rest. A reader checks it first, so a
+    /// future version 2 (with renamed fields, say) is recognised as "a version I don't support" rather than failing
+    /// as "bad JSON": two different problems for whoever investigates.
+    /// </summary>
+    /// <returns>False when the body isn't a JSON object or has no numeric top-level <c>schemaVersion</c>.</returns>
+    public static bool TryReadSchemaVersion(ReadOnlySpan<byte> utf8Json, out int schemaVersion)
+    {
+        schemaVersion = 0;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8Json);
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject)
+            {
+                return false;
+            }
+
+            // Walk the top-level properties only; nested values are skipped whole.
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                var isVersion = reader.ValueTextEquals("schemaVersion"u8);
+                if (!reader.Read())
+                {
+                    return false;
+                }
+
+                if (isVersion)
+                {
+                    return reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out schemaVersion);
+                }
+
+                reader.Skip();
+            }
+
+            return false;
+        }
+        catch (JsonException)
+        {
+            // Malformed before schemaVersion was reached: the full deserializer will report it properly.
+            return false;
+        }
+    }
 }
