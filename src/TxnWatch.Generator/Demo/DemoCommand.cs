@@ -13,6 +13,7 @@ namespace TxnWatch.Generator.Demo;
 /// <summary>
 /// Fires one scenario (or all of them) on demand, through the same producer and settings as the
 /// stream, waits for the broker's acknowledgement, and prints where each message landed.
+/// The broken-message demos (broken-*, or "broken" for all four) send bytes the monitor must dead-letter.
 /// </summary>
 internal sealed class DemoCommand(TransactionProducer producer, IOptions<GeneratorOptions> options, TimeProvider time, TextWriter output)
 {
@@ -26,14 +27,23 @@ internal sealed class DemoCommand(TransactionProducer producer, IOptions<Generat
             return args.Count == 0 ? 1 : 0;
         }
 
-        IReadOnlyList<ScenarioDefinition> selected;
+        IReadOnlyList<ScenarioDefinition> selected = [];
+        IReadOnlyList<BrokenMessageDefinition> broken = [];
         if (args[0] == "all")
         {
-            selected = ScenarioCatalog.All;
+            selected = ScenarioCatalog.All; // the 8 AML scenarios; broken messages only on request
+        }
+        else if (args[0] == "broken")
+        {
+            broken = BrokenMessageCatalog.All;
         }
         else if (ScenarioCatalog.TryGet(args[0], out var scenario))
         {
             selected = [scenario];
+        }
+        else if (BrokenMessageCatalog.TryGet(args[0], out var brokenMessage))
+        {
+            broken = [brokenMessage];
         }
         else
         {
@@ -67,8 +77,21 @@ internal sealed class DemoCommand(TransactionProducer producer, IOptions<Generat
 
                 Print(definition, batch, results);
             }
+
+            foreach (var definition in broken)
+            {
+                var message = definition.Build(ScenarioAccountIds.NewDemo(), time.GetUtcNow(), o.Currency);
+                var result = await producer.ProduceRawAndConfirmAsync(message.AccountId, message.TransactionId, message.Body, message.Name);
+
+                Print(definition, message, result);
+            }
         }
         catch (ProduceException<string, TransactionEvent> ex)
+        {
+            output.WriteLine($"Delivery failed: {ex.Error.Code} {ex.Error.Reason}");
+            return 3;
+        }
+        catch (ProduceException<string, byte[]> ex)
         {
             output.WriteLine($"Delivery failed: {ex.Error.Code} {ex.Error.Reason}");
             return 3;
@@ -78,8 +101,30 @@ internal sealed class DemoCommand(TransactionProducer producer, IOptions<Generat
             producer.Flush(o.FlushTimeout);
         }
 
-        output.WriteLine($"Find them in Kafka UI: http://localhost:8080 (or the KAFKA_UI_PORT in your .env) > Topics > {o.Topic} > Messages, search for the AccountId above.");
+        output.WriteLine();
+        if (selected.Count > 0)
+        {
+            output.WriteLine($"Find them in Kafka UI: http://localhost:8080 (or the KAFKA_UI_PORT in your .env) > Topics > {o.Topic} > Messages, search for the AccountId above.");
+        }
+
+        if (broken.Count > 0)
+        {
+            output.WriteLine($"With the monitor running, they land in Kafka UI > Topics > {Topics.TransactionsDeadLetter} > Messages: the x-dlq-* headers say why, the value is the original bytes.");
+        }
+
         return 0;
+    }
+
+    private void Print(BrokenMessageDefinition definition, BrokenMessage message, DeliveryResult<string, byte[]> result)
+    {
+        var sb = new StringBuilder()
+            .AppendLine()
+            .AppendLine(CultureInfo.InvariantCulture, $"{definition.Name}: {definition.Shape}")
+            .AppendLine(CultureInfo.InvariantCulture, $"  Expected : {definition.Expectation}")
+            .AppendLine(CultureInfo.InvariantCulture, $"  AccountId: {message.AccountId}   (Kafka key; partition {result.Partition.Value}, offset {result.Offset.Value})")
+            .AppendLine(CultureInfo.InvariantCulture, $"  TransactionId {message.TransactionId}, {message.Body.Length} bytes");
+
+        output.Write(sb.ToString());
     }
 
     private void Print(ScenarioDefinition definition, ScenarioBatch batch, DeliveryResult<string, TransactionEvent>[] results)
@@ -104,12 +149,21 @@ internal sealed class DemoCommand(TransactionProducer producer, IOptions<Generat
 
     private void PrintUsage()
     {
-        output.WriteLine("Usage: dotnet run --project src/TxnWatch.Generator -- demo <scenario|all|list>");
+        output.WriteLine("Usage: dotnet run --project src/TxnWatch.Generator -- demo <scenario|all|broken|list>");
         output.WriteLine();
+        output.WriteLine("AML scenarios (\"all\" sends these 8):");
         foreach (var s in ScenarioCatalog.All)
         {
             output.WriteLine($"  {s.Name,-28} {s.Shape}");
             output.WriteLine($"  {string.Empty,-28} -> {s.Expectation}");
+        }
+
+        output.WriteLine();
+        output.WriteLine("Broken messages for the dead-letter queue (\"broken\" sends these 4):");
+        foreach (var b in BrokenMessageCatalog.All)
+        {
+            output.WriteLine($"  {b.Name,-28} {b.Shape}");
+            output.WriteLine($"  {string.Empty,-28} -> {b.Expectation}");
         }
     }
 }

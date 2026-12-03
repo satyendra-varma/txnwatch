@@ -16,6 +16,7 @@ namespace TxnWatch.Generator.Kafka;
 internal sealed class TransactionProducer : IDisposable
 {
     private readonly IProducer<string, TransactionEvent> producer;
+    private readonly Lazy<IProducer<string, byte[]>> rawProducer;
     private readonly ILogger<TransactionProducer> logger;
     private readonly IHostApplicationLifetime lifetime;
     private readonly Action<DeliveryReport<string, TransactionEvent>> onDelivery;
@@ -36,6 +37,10 @@ internal sealed class TransactionProducer : IDisposable
             .SetErrorHandler(OnError)
             .SetLogHandler(OnLog)
             .Build();
+
+        // Broken-message demos send bytes that aren't a valid TransactionEvent. A dependent producer shares the main
+        // producer's client (same connections, same settings: acks=all, idempotence, murmur2), only the value type differs.
+        rawProducer = new Lazy<IProducer<string, byte[]>>(() => new DependentProducerBuilder<string, byte[]>(producer.Handle).Build());
     }
 
     public string Topic { get; }
@@ -104,23 +109,57 @@ internal sealed class TransactionProducer : IDisposable
         }
     }
 
+    /// <summary>
+    /// Produces bytes as they are (the broken-message demos) with the same key and headers as a real transaction,
+    /// and waits for the broker's acknowledgement.
+    /// </summary>
+    public async Task<DeliveryResult<string, byte[]>> ProduceRawAndConfirmAsync(string accountId, Guid transactionId, byte[] body, string scenario)
+    {
+        Interlocked.Increment(ref produced);
+        try
+        {
+            var message = new Message<string, byte[]> { Key = accountId, Value = body, Headers = CreateHeaders(scenario) };
+            var result = await rawProducer.Value.ProduceAsync(Topic, message);
+            Interlocked.Increment(ref delivered);
+            logger.Delivered(accountId, transactionId, result.Partition.Value, result.Offset.Value, scenario);
+            return result;
+        }
+        catch (ProduceException<string, byte[]> ex)
+        {
+            Interlocked.Increment(ref failed);
+            logger.DeliveryFailed(accountId, transactionId, ex.Error.Code, ex.Error.Reason, ex.DeliveryResult?.Status);
+            throw;
+        }
+    }
+
     /// <summary>Blocks until every buffered message is delivered or failed, or the timeout passes.</summary>
     /// <returns>How many messages are still undelivered.</returns>
     public int Flush(TimeSpan timeout) => producer.Flush(timeout);
 
-    public void Dispose() => producer.Dispose();
+    public void Dispose()
+    {
+        // The dependent producer borrows the main client's handle: release it first.
+        if (rawProducer.IsValueCreated)
+        {
+            rawProducer.Value.Dispose();
+        }
+
+        producer.Dispose();
+    }
 
     private static Message<string, TransactionEvent> CreateMessage(Transaction transaction, string scenario) => new()
     {
         // The key decides the partition: one account, one partition, in order.
         Key = transaction.AccountId,
         Value = TransactionEventMapper.ToEvent(transaction),
-        Headers = new Headers()
-            .AddString(MessageHeaders.TraceParent, TraceParent.NewRoot())
-            .AddString(MessageHeaders.DemoScenario, scenario),
+        Headers = CreateHeaders(scenario),
 
         // Timestamp left unset: Kafka stamps CreateTime (publish time). Event time travels in occurredAt.
     };
+
+    private static Headers CreateHeaders(string scenario) => new Headers()
+        .AddString(MessageHeaders.TraceParent, TraceParent.NewRoot())
+        .AddString(MessageHeaders.DemoScenario, scenario);
 
     // Runs on the client's background poll thread.
     private void OnDelivery(DeliveryReport<string, TransactionEvent> report)
