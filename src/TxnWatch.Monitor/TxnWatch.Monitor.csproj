@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <!-- The AML monitor: consumer group aml-monitor, the Domain rules, PostgreSQL via EF Core, DLQ.
+       Also the one-shot "report" command (same binary, same registrations). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>TxnWatch.Monitor</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TxnWatch.Domain\TxnWatch.Domain.csproj" />
+    <ProjectReference Include="..\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
+    <ProjectReference Include="..\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <!-- Design-time only (dotnet ef migrations add / bundle): never flows to consumers of this project. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <PackageReference Include="Serilog.Extensions.Hosting" />
+    <PackageReference Include="Serilog.Settings.Configuration" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TxnWatch.UnitTests" />
+    <InternalsVisibleTo Include="TxnWatch.IntegrationTests" />
+  </ItemGroup>
+</Project>

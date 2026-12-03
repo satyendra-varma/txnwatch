@@ -27,3 +27,8 @@ dotnet_diagnostic.IDE0005.severity = suggestion
 # ConfigureAwait(false) matters in libraries consumed by UI/ASP.NET classic sync contexts.
 # Everything here runs in a generic host with no SynchronizationContext.
 dotnet_diagnostic.CA2007.severity = none
+
+# EF Core migrations are written by `dotnet ef migrations add` and regenerated, never hand-styled:
+# analyzers and code-style rules treat them as generated code.
+[**/Migrations/*.cs]
+generated_code = true

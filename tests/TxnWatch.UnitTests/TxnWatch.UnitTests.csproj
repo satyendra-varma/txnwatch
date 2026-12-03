@@ -8,6 +8,7 @@
     <ProjectReference Include="..\..\src\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Generator\TxnWatch.Generator.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
+    <ProjectReference Include="..\..\src\TxnWatch.Monitor\TxnWatch.Monitor.csproj" />
   </ItemGroup>
 
   <ItemGroup>
