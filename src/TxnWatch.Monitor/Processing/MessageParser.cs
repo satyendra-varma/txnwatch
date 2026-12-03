@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using TxnWatch.Contracts;
@@ -17,8 +18,8 @@ internal sealed record RejectedMessage(string Reason, string Message, string? Ex
 /// <summary>
 /// Raw bytes to a domain transaction, or a classified rejection. The monitor consumes byte[] and parses here, so a
 /// poison message is data to route rather than an exception thrown out of Consume().
-/// Order matters: empty body, then the schemaVersion peek, then full deserialization, then domain validation and
-/// the key check. The x-demo-scenario header is never read here: detection must not see the answer key.
+/// Order matters: empty body, then the schemaVersion peek, then full deserialization, then domain validation, the
+/// amount's scale and the key check. The x-demo-scenario header is never read here: detection must not see the answer key.
 /// </summary>
 internal static class MessageParser
 {
@@ -53,6 +54,13 @@ internal static class MessageParser
         catch (ArgumentException ex)
         {
             return new RejectedMessage(DeadLetterReasons.ValidationFailed, ex.Message, ex.GetType().FullName);
+        }
+
+        if (!PostgresPrecision.HasAmountScale(transaction.Amount))
+        {
+            return new RejectedMessage(DeadLetterReasons.ValidationFailed,
+                $"Amount {transaction.Amount.ToString(CultureInfo.InvariantCulture)} has more than {PostgresPrecision.AmountScale} decimal places. " +
+                $"Amounts are stored as numeric({PostgresPrecision.AmountPrecision},{PostgresPrecision.AmountScale}); rounding would store a different amount from the one the rules evaluated.");
         }
 
         var keyText = key is null ? null : Encoding.UTF8.GetString(key);

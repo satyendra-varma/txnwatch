@@ -139,4 +139,26 @@ public class MonitorConsumerTests
         Assert.Same(inner, ExceptionText.MostSpecific(new InvalidOperationException("outer", inner)));
         Assert.Equal("InvalidOperationException: same", ExceptionText.Describe(new InvalidOperationException("same")));
     }
+
+    [Fact]
+    public void ExceptionText_Describe_IsOneLine_EvenWhenPostgresAddsADetail()
+    {
+        // Npgsql appends the DETAIL after a blank line inside the message; a log event must stay on one line.
+        var pg = new PostgresException("numeric field overflow", "ERROR", "ERROR", "22003",
+            detail: "A field with precision 18, scale 2 must round to an absolute value less than 10^16.");
+        var wrapped = new Microsoft.EntityFrameworkCore.DbUpdateException("update failed", pg);
+
+        var text = ExceptionText.Describe(wrapped);
+
+        Assert.DoesNotContain('\n', text);
+        Assert.DoesNotContain('\r', text);
+        Assert.Contains("22003: numeric field overflow", text, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("one line", "one line")]
+    [InlineData("22003: numeric field overflow\n\nDETAIL: redacted", "22003: numeric field overflow DETAIL: redacted")]
+    [InlineData("  first  \r\n   second  \n", "first second")]
+    public void ExceptionText_OneLine_JoinsLinesWithOneSpace(string text, string expected) =>
+        Assert.Equal(expected, ExceptionText.OneLine(text));
 }

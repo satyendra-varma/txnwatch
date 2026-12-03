@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using TxnWatch.Contracts;
 using TxnWatch.Domain;
@@ -65,6 +66,7 @@ public class MessageParserTests
         // Readable, but breaks a domain invariant
         { ValidJson.Replace("\"amount\":9999.99", "\"amount\":-50.00", StringComparison.Ordinal), DeadLetterReasons.ValidationFailed }, // broken-amount
         { ValidJson.Replace("\"amount\":9999.99", "\"amount\":0", StringComparison.Ordinal), DeadLetterReasons.ValidationFailed },
+        { ValidJson.Replace("\"amount\":9999.99", "\"amount\":9999.995", StringComparison.Ordinal), DeadLetterReasons.ValidationFailed }, // numeric(18,2) would store 10000.00
         { ValidJson.Replace("\"currency\":\"CAD\"", "\"currency\":\"cad\"", StringComparison.Ordinal), DeadLetterReasons.ValidationFailed },
         { ValidJson.Replace("\"counterpartyCountry\":\"CA\"", "\"counterpartyCountry\":\"CAN\"", StringComparison.Ordinal), DeadLetterReasons.ValidationFailed },
         { ValidJson.Replace("0193a5b2-7c3d-7e4f-8a1b-2c3d4e5f6a7b", "00000000-0000-0000-0000-000000000000", StringComparison.Ordinal), DeadLetterReasons.ValidationFailed },
@@ -115,6 +117,31 @@ public class MessageParserTests
         var rejected = Assert.IsType<RejectedMessage>(MessageParser.Parse(Key, Encoding.UTF8.GetBytes(ValidJson[..60])));
 
         Assert.Equal("System.Text.Json.JsonException", rejected.ExceptionType);
+    }
+
+    [Fact]
+    public void Parse_AmountWithMoreThanTwoDecimals_SaysWhyItIsNotRounded()
+    {
+        var json = ValidJson.Replace("\"amount\":9999.99", "\"amount\":9999.995", StringComparison.Ordinal);
+
+        var rejected = Assert.IsType<RejectedMessage>(MessageParser.Parse(Key, Encoding.UTF8.GetBytes(json)));
+
+        Assert.Equal(DeadLetterReasons.ValidationFailed, rejected.Reason);
+        Assert.Contains("9999.995", rejected.Message, StringComparison.Ordinal);
+        Assert.Contains("numeric(18,2)", rejected.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("9999.990", "9999.99")] // trailing zeros: by value it has two decimals
+    [InlineData("50.5", "50.5")]
+    [InlineData("7", "7")]
+    public void Parse_AmountWithAtMostTwoDecimalsByValue_IsAccepted(string amount, string expected)
+    {
+        var json = ValidJson.Replace("\"amount\":9999.99", $"\"amount\":{amount}", StringComparison.Ordinal);
+
+        var parsed = Assert.IsType<ParsedMessage>(MessageParser.Parse(Key, Encoding.UTF8.GetBytes(json)));
+
+        Assert.Equal(decimal.Parse(expected, CultureInfo.InvariantCulture), parsed.Transaction.Amount);
     }
 
     [Fact]

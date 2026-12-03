@@ -78,19 +78,28 @@ internal static class FailureClassifier
         return FailureKind.MessageFailure;
     }
 
-    /// <summary>08 connection, 53 insufficient resources, 57P operator intervention, 40001/40P01 concurrency.</summary>
+    /// <summary>
+    /// 08 connection, 53 insufficient resources, 57P operator intervention, 40001/40P01 concurrency, 55P03 lock not
+    /// available (lock_timeout), 57014 query cancelled (statement_timeout, or an operator's pg_cancel_backend). The
+    /// last two are the server's own timeouts: the same thing as a client-side <see cref="TimeoutException"/>, which
+    /// is transient too. A cancellation the monitor asked for arrives as an OperationCanceledException and never
+    /// gets here.
+    /// </summary>
     internal static bool IsTransientSqlState(string? sqlState) =>
         sqlState is not null
         && (sqlState.StartsWith("08", StringComparison.Ordinal)
             || sqlState.StartsWith("53", StringComparison.Ordinal)
             || sqlState.StartsWith("57P", StringComparison.Ordinal)
-            || sqlState is "40001" or "40P01");
+            || sqlState is "40001" or "40P01" or "55P03" or "57014");
 
-    /// <summary>28 authorization, 3D000 no such database, 42 schema errors (missing table or column).</summary>
+    /// <summary>
+    /// 28 authorization, 3D000 no such database, 42 schema errors (missing table or column), 25006 read-only
+    /// transaction (connected to a standby, e.g. after a failover, or the database was set read-only).
+    /// </summary>
     internal static bool IsEnvironmentSqlState(string? sqlState) =>
         sqlState is not null
         && (sqlState.StartsWith("28", StringComparison.Ordinal)
-            || sqlState == "3D000"
+            || sqlState is "3D000" or "25006"
             || sqlState.StartsWith("42", StringComparison.Ordinal));
 
     private static IEnumerable<Exception> Chain(Exception exception)

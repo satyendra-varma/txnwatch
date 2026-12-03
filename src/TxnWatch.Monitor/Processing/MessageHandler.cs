@@ -136,7 +136,7 @@ internal sealed class MessageHandler(
         }
 
         stats.RecordDeadLettered();
-        logger.DeadLettered(letter.Reason, letter.Attempts, written.Topic, written.Partition.Value, written.Offset.Value, letter.ErrorMessage);
+        logger.DeadLettered(letter.Reason, letter.Attempts, written.Topic, written.Partition.Value, written.Offset.Value, ExceptionText.OneLine(letter.ErrorMessage));
         return new HandleResult(HandleStatus.DeadLettered);
     }
 
@@ -150,11 +150,25 @@ internal static class ExceptionText
     {
         ArgumentNullException.ThrowIfNull(exception);
 
-        var text = $"{exception.GetType().Name}: {exception.Message}";
+        var text = $"{exception.GetType().Name}: {OneLine(exception.Message)}";
         var root = exception.GetBaseException();
         return ReferenceEquals(root, exception) || root.Message == exception.Message
             ? text
-            : $"{text} ({root.GetType().Name}: {root.Message})";
+            : $"{text} ({root.GetType().Name}: {OneLine(root.Message)})";
+    }
+
+    /// <summary>
+    /// Line breaks and the whitespace around them become one space. Npgsql puts a blank line and "DETAIL: …" inside
+    /// PostgresException.Message, which would split one log event over several console lines. The DLQ header keeps
+    /// the message as it was.
+    /// </summary>
+    public static string OneLine(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        return text.AsSpan().ContainsAny('\r', '\n')
+            ? string.Join(' ', text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            : text;
     }
 
     /// <summary>The PostgreSQL error if there is one (it names the SQLSTATE), else the innermost exception.</summary>

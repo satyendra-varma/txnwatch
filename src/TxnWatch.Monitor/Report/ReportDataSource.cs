@@ -85,7 +85,7 @@ internal sealed class ReportDataSource(IOptions<MonitorOptions> options, IDbCont
             foreach (var tp in sourcePartitions)
             {
                 var watermarks = consumer.QueryWatermarkOffsets(tp, KafkaTimeout);
-                positions.Add(new PartitionPosition(tp.Partition.Value, watermarks.Low.Value, watermarks.High.Value, committed.GetValueOrDefault(tp.Partition.Value)));
+                positions.Add(Position(tp.Partition.Value, watermarks, committed));
             }
 
             var messages = new List<SourceMessage>();
@@ -124,6 +124,14 @@ internal sealed class ReportDataSource(IOptions<MonitorOptions> options, IDbCont
 
         return metadata.Partitions.Select(p => new TopicPartition(topic, p.PartitionId)).OrderBy(p => p.Partition.Value).ToList();
     }
+
+    /// <summary>
+    /// A partition the group never committed on has no entry in <paramref name="committed"/>: its position is null
+    /// ("none"), not 0. Offset 0 would claim the group had read from the very start, and with retention past offset 0
+    /// the lag would count messages that no longer exist.
+    /// </summary>
+    internal static PartitionPosition Position(int partition, WatermarkOffsets watermarks, IReadOnlyDictionary<int, long> committed) =>
+        new(partition, watermarks.Low.Value, watermarks.High.Value, committed.TryGetValue(partition, out var offset) ? offset : null);
 
     private async Task<Dictionary<int, long>> CommittedOffsetsAsync(IAdminClient admin, List<TopicPartition> partitions)
     {

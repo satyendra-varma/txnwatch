@@ -68,7 +68,9 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
     dead-letter header and reason names, the broken-message names, and `TryReadSchemaVersion`. No wire change.
   - `TxnWatch.Kafka`: the Confluent.Kafka plumbing both apps share: `KafkaProducerSettings` (acks=all,
     idempotence, `Murmur2Random`, no topic auto-creation), librdkafka log mapping, the startup topic probe, the
-    serializer adapter, `TraceParent`, header helpers.
+    serializer adapter, `TraceParent`, header helpers. The plan named the reader `GetString`; it is
+    `GetLastString`, because Kafka headers can repeat a name and the name should say which one you get (the last,
+    as Confluent's own `GetLastBytes` does).
   - `TxnWatch.Generator` (worker, scenarios, producer, demo command) and `TxnWatch.Monitor` (Worker SDK: consumer,
     processing, persistence, report). The Monitor doesn't reference the Generator.
 - **Why:** The wire format is a published language that must change slower than the domain model: if Contracts
@@ -187,8 +189,9 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
 - **Why:** The broker is plaintext with no authentication, Kafka UI has no login and can produce and delete
   messages, and PostgreSQL has a development password. A short `"9092:9092"` binds on **all** interfaces, which
   would offer all three to anyone on the same network.
-- **Verified:** `Get-NetTCPConnection -State Listen` shows Docker listening on `127.0.0.1:9092` and
-  `127.0.0.1:8081` only (8081 from `.env`, see Kafka UI below); the PostgreSQL port is bound the same way.
+- **Verified:** `Get-NetTCPConnection -State Listen` shows Docker (`com.docker.backend`) listening on
+  `127.0.0.1:9092`, `127.0.0.1:8081` and `127.0.0.1:5435` only (8081 and 5435 from `.env`; see Kafka UI and
+  PostgreSQL below).
 - **Not covered:** the Testcontainers integration tests start their own throwaway containers (and Testcontainers'
   Ryuk cleanup container) on random high ports. Docker publishes those on all interfaces (`::`), its default when no
   host IP is given. They live only while the tests run, with test data only. To change Docker's default for every
@@ -763,6 +766,16 @@ Each is shown with what the 2-monitor demo logs (monitor A running, monitor B st
 - **Verified:** `docker compose stop postgres` → `OUTAGE: NpgsqlException: Failed to connect to 127.0.0.1:5435 …
   Paused [0,1,2] and holding p0@4`; after `docker compose start postgres` → `Outage over: p0@4 processed after
   00:00:37.99. Resumed [0,1,2]`, then the backlog was processed.
+- **Partitions that move during an outage** are covered by an integration test (added after review: sub-agent C
+  found these paths built but never run). Two monitors share the partitions, PostgreSQL freezes, one monitor leaves
+  while the other is paused. In one run the survivor logged `Assigned +[0,1], now owns [0,1,2]`, then `p0 rewound to
+  offset 13` (a message from the new partition came out of the same `Consume()` call that ran the assignment
+  callback, before the loop could pause it) and `Newly assigned [1] paused until the outage ends`; nothing was
+  processed, dead-lettered or committed until the database returned, then everything was processed once and the
+  report passed. Which of the two pause paths a moved partition takes is a race with the fetch, so the test accepts
+  either.
+- **Not exercised:** the held message's own partition being revoked or lost during the outage (`HeldMessageDropped`),
+  and lost partitions in general. The test can't choose which partitions move. The logic was reviewed, not run.
 - **Each outage retry runs the whole Polly pipeline** (4 tries). On Windows, connecting to a closed localhost port
   takes about 2 s (TCP retries the SYN before giving up), so with the database stopped one retry cycle is about
   10 s, more than the backoff numbers alone suggest.
@@ -800,6 +813,10 @@ Each is shown with what the 2-monitor demo logs (monitor A running, monitor B st
   `Serilog:MinimumLevel:Override:Microsoft.EntityFrameworkCore.Database.Command` to `Information`.
 - Npgsql's error **DETAIL is redacted** by default ("Include Error Detail" is off), and it stays off: the detail
   can contain column values, i.e. customer data, which would end up in logs and DLQ headers.
+- **One event, one line:** Npgsql puts that DETAIL after a blank line inside `PostgresException.Message`, which split
+  the overflow demo's `Processing failed` and `Dead-lettered` lines over three console lines. Log text now joins
+  lines with a space (`ExceptionText.OneLine`); the DLQ's `x-dlq-error-message` header keeps the message as it was.
+  Found in the live demo run; matters for any line-based log shipper (Splunk in M3), which would split the event.
 
 ---
 
@@ -821,6 +838,10 @@ Each is shown with what the 2-monitor demo logs (monitor A running, monitor B st
   waits on the primary key until the first transaction commits, then sees the conflict. The database serializes
   them; no distributed lock.
 - `UNIQUE (transaction_id, rule_id)` on alerts is the safety net behind the gate.
+- **A lost COMMIT acknowledgement:** if the connection drops after PostgreSQL committed but before the client heard
+  it, Polly retries the unit of work, the INSERT finds the row, and the message counts as `AlreadyProcessed`. The
+  database is right; only that message's `ALERT` log line and the alert counter are missed. Cosmetic, and the
+  report counts from the database, not from the logs.
 - **Inbox vs outbox:** an outbox solves the *producing* side (a DB write and a publish that must both happen). The
   monitor's problem is the *consuming* side: the same message arriving twice. That's an inbox.
 
@@ -841,10 +862,10 @@ Every failure is one of three things: transient (retry soon), the environment (w
 | Empty body | a tombstone | `DeserializationFailed` | DLQ at once |
 | `schemaVersion` ≠ 1 | `broken-schema-version` | `UnsupportedSchemaVersion` | DLQ at once |
 | Not JSON, or the wrong shape | `broken-json` | `DeserializationFailed` | DLQ at once |
-| Domain refuses it, or key ≠ `accountId`, or no key | `broken-amount` | `ValidationFailed` | DLQ at once |
+| Domain refuses it, or key ≠ `accountId`, or no key, or more than 2 decimals | `broken-amount` | `ValidationFailed` | DLQ at once |
 | TransactionId reused with different content | — | `ValidationFailed` | DLQ at once; stored row kept |
-| Transient database error | connection refused, timeout, SQLSTATE 08xxx, 53xxx, 57Pxx, 40001, 40P01, `NpgsqlException.IsTransient` | **Outage** after Polly's 3 retries | pause everything, hold the message, retry on backoff |
-| Broken environment | 28xxx (login), 3D000 (no database), 42xxx (missing table or column), any client-side `NpgsqlException` | **Outage** | the same |
+| Transient database error | connection refused, timeout, SQLSTATE 08xxx, 53xxx, 57Pxx, 40001, 40P01, 55P03 (lock timeout), 57014 (statement timeout), `NpgsqlException.IsTransient` | **Outage** after Polly's 3 retries | pause everything, hold the message, retry on backoff |
+| Broken environment | 28xxx (login), 3D000 (no database), 42xxx (missing table or column), 25006 (read-only: connected to a standby), any client-side `NpgsqlException` | **Outage** | the same |
 | The database refuses this message's data | 22003 numeric overflow (`broken-overflow`), other 22xxx/23xxx | message failure | 3 attempts, then DLQ `ProcessingFailed` |
 | Any other exception | a bug | message failure | 3 attempts, then DLQ `ProcessingFailed` |
 | The DLQ write isn't acknowledged | broker down | **Outage** | pause and retry later; never skip a message that isn't safely somewhere |
@@ -855,6 +876,19 @@ Every failure is one of three things: transient (retry soon), the environment (w
   The DLQ keeps the original bytes and the exception, which is the evidence needed to fix the bug and replay.
 - `FailureClassifier` is one function, used by both the Polly retry (what is transient) and the outage decision,
   so the two can't disagree.
+- **Server-side timeouts are transient** (added after review): 57014 is what `statement_timeout` raises, and 55P03
+  what `lock_timeout` raises. They mean a slow or locked database, the same as a client-side `TimeoutException`,
+  which was already transient. As message failures they would have dead-lettered good transactions during a slow
+  spell. A cancellation the monitor asks for itself (Ctrl+C after the grace period) arrives as an
+  `OperationCanceledException` and is never classified.
+- **25006 is the environment:** after a failover, a connection that lands on a standby gets "cannot execute INSERT
+  in a read-only transaction" for every message. Not transient (a standby doesn't become the primary in 200 ms), so
+  it goes straight to outage mode, which retries on the backoff.
+- **Simplification:** the default is "message failure". A SQLSTATE nobody listed that is really about the
+  environment would dead-letter up to every message that fails with it, 3 attempts each, until someone adds it. The
+  DLQ keeps them for replay, but there's no replay tool yet. A stricter production default is the other way round
+  (unknown database error → outage, page someone), at the cost of one truly bad message pausing the whole monitor
+  until someone looks.
 
 ### Polly retry inside an attempt, not EF's `EnableRetryOnFailure`
 - **What:** a `Polly.Extensions` 8.9.1 resilience pipeline, `monitor-database`: 3 retries after the first try,
@@ -902,6 +936,21 @@ Every failure is one of three things: transient (retry soon), the environment (w
   ProcessingFailed after 3 attempt(s)`.
 - **Production:** once the business limit is known, put it in the Domain, so the message fails validation at once
   (`ValidationFailed`) instead of after three database round trips.
+
+### Amounts with more than 2 decimals are rejected, not rounded
+- **What:** `MessageParser` refuses an amount with more than 2 decimal places, by value, as `ValidationFailed`
+  (DLQ at once). `9999.990` is accepted (it is 9999.99); `9999.995` is not. Added after review (sub-agent C).
+- **The bug it fixes:** nothing limited the scale before. The rules would evaluate 9999.995 (no large-cash alert),
+  while `numeric(18,2)` silently stored 10000.00, so later history queries saw a different amount from the one the
+  rules judged. And a redelivery of that message compared the stored 10000.00 with the incoming 9999.995, called it
+  "TransactionId reused with different content", and dead-lettered a message that had been processed correctly.
+- **Why reject rather than round:** rounding changes money, and which way (half-even or half away from zero) is a
+  business decision, not the monitor's. A payment system that sends fractions of a cent has a bug worth seeing in
+  the DLQ. The generator always sends scale 2, so the demos never hit this.
+- The check uses the same constants as the column (`PostgresPrecision.AmountScale`, used by the EF model), so the
+  two can't drift.
+- **Simplification:** 2 decimals is right for CAD, the only currency here. Per-currency minor units (JPY 0,
+  BHD 3) belong with currency support.
 
 ### Timestamps at microsecond precision
 - **What:** before processing, `occurredAt` is truncated to whole microseconds.
@@ -967,6 +1016,13 @@ Every failure is one of three things: transient (retry soon), the environment (w
   the database couldn't see a message the monitor skipped, which is exactly the bug the crash test hunts.
 - **It prints:** alerts per rule; per scenario: messages sent and stored, trigger batches sent and detected, alerts,
   unexpected alerts; DLQ records per reason and per broken-message demo; lag per partition.
+  - Deviation from the plan: it prints **messages stored** per scenario where the plan said "batches processed".
+    A batch is many messages on one account, and "stored" is what check 4 reconciles; batches appear as "trigger
+    batches detected".
+- **A partition the group never committed on shows `none`**, and its lag counts from the low watermark. Fixed after
+  review (sub-agent C): the admin API's "no offset" had been read as offset 0, so the printer never said `none`,
+  the lag counted from 0 even after retention had deleted the early offsets, and check 4's "the group has no
+  committed offsets yet" could never fire (with a never-run monitor it passed vacuously over 0 messages).
 - **The five checks:**
   1. No duplicate alerts: (TransactionId, RuleId) pairs with more than one alert = 0. The UNIQUE index guarantees
      it; the query is the evidence.
@@ -990,8 +1046,8 @@ Every failure is one of three things: transient (retry soon), the environment (w
 
 ## Tests and CI
 
-- **Size, counted honestly:** **238 test methods** (232 unit, 6 integration). Some are xUnit theories that run once
-  per input, so they expand to **981 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
+- **Size, counted honestly:** **247 test methods** (240 unit, 7 integration). Some are xUnit theories that run once
+  per input, so they expand to **1,000 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
   through the scenario builder; the case count mostly measures seeds, not separate behaviours.
 
   | Test class | Methods | Cases | What it covers |
@@ -1019,26 +1075,27 @@ Every failure is one of three things: transient (retry soon), the environment (w
   | `SchemaVersionPeekTests` | 2 | 14 | finds the top-level `schemaVersion` even in a renamed v2 shape or a message truncated after it; a nested one, a string or fraction, or broken JSON before it give "not found" |
   | `TraceParentTests`, `HeaderExtensionsTests` | 6 | 11 | W3C `traceparent` format and parsing; header helpers |
   | **Monitor** | | | |
-  | `MessageParserTests` | 8 | 24 | the classification table: empty body, truncated JSON, unsupported `schemaVersion`, Domain violations, key ≠ `accountId`, missing key; the generator's output round-trips |
+  | `MessageParserTests` | 10 | 29 | the classification table: empty body, truncated JSON, unsupported `schemaVersion`, Domain violations, more than 2 decimals (by value: `9999.990` passes), key ≠ `accountId`, missing key; the generator's output round-trips |
   | `MonitorTransactionMapperTests` | 5 | 11 | every wire enum member maps to a Domain member; every field is copied |
-  | `FailureClassifierTests` | 5 | 30 | SQLSTATE classes → transient, environment or message failure; connection-level exceptions; causes found inside `AggregateException` |
+  | `FailureClassifierTests` | 5 | 36 | SQLSTATE classes → transient, environment or message failure (server-side timeouts 57014 and 55P03 transient, 25006 read-only the environment); connection-level exceptions; causes found inside `AggregateException` |
   | `TransactionProcessorTests` | 6 | 12 | the redelivery comparison (a scale-only amount difference isn't one; a changed field is named); microsecond normalisation |
   | `DeadLetterMessageTests` | 7 | 7 | original key, value and headers byte for byte and first; each `x-dlq-*` header once; truncation; UTC failed-at; no copied timestamp |
   | `OutageBackoffTests` | 5 | 14 | doubling up to the cap, ±20% jitter, never above the cap, invalid bounds rejected |
-  | `MonitorConsumerTests` | 12 | 16 | consumer configuration per protocol (no client-side group settings with KIP-848; cooperative-sticky and session timeout with Classic; static membership; manual offset store, commit every 5 s); only settled outcomes store an offset; log formats; counters |
+  | `MonitorConsumerTests` | 14 | 20 | consumer configuration per protocol (no client-side group settings with KIP-848; cooperative-sticky and session timeout with Classic; static membership; manual offset store, commit every 5 s); only settled outcomes store an offset; log formats, one line even when PostgreSQL adds a DETAIL; counters |
   | `MonitorOptionsValidatorTests` | 17 | 26 | every monitor setting's limits, each failure naming the setting |
   | `DatabaseOptionsValidatorTests` | 3 | 5 | connection string required and parseable; the error never echoes the password |
   | `MonitorModelTests` | 6 | 13 | snake_case names everywhere; `numeric(18,2)`; enums as strings; one alert per transaction and rule; migrations match the model |
   | `AppSettingsTests` | 3 | 3 | the high-risk list is the same in both apps; the monitor's appsettings bind and validate; no connection string in the base appsettings |
   | `ReportBuilderTests` | 17 | 20 | every check passes on healthy input and fails on its own failure (a duplicate alert, a missed or doubled batch, the wrong rule, an alert on a near-miss, a committed message missing everywhere); lag; DLQ duplicates count once; the printout |
+  | `ReportDataSourceTests` | 3 | 3 | a partition the group never committed on is `none` with lag from the low watermark; a committed offset of 0 stays 0 |
   | `MonitorCommandLineTests` | 5 | 6 | `report` vs the monitor; host overrides; unexpected words |
-  | **Unit total** | **232** | **975** | |
+  | **Unit total** | **240** | **993** | |
   | **Integration (Testcontainers)** | | | |
   | `KafkaRoundTripTests` | 1 | 1 | the generator's real producer against a real broker: one partition per account, production order, Java-compatible partitioning, the JSON round trip, both headers |
   | `MonitorEndToEndTests` | 1 | 1 | the 8 scenarios and the 4 broken messages through the real monitor: exactly 4 alerts on the expected transactions and none on near-misses; each broken message in the DLQ once, with all 9 headers, its expected reason and attempt count, and its original bytes; report exit code 0 |
   | `ReplayTests` | 3 | 3 | group reset to earliest → everything redelivered, nothing processed, rows and alert ids unchanged; the same transaction twice → `AlreadyProcessed`; the same id with a different amount → `Conflict`, stored row kept |
-  | `DatabaseOutageTests` | 1 | 1 | PostgreSQL paused mid-stream → the monitor pauses, dead-letters nothing and commits nothing for 12 s; unpaused → all 60 transactions stored once, the 8 expected alerts, report exit code 0 |
-  | **Total** | **238** | **981** | |
+  | `DatabaseOutageTests` | 2 | 2 | PostgreSQL paused mid-stream → the monitor pauses, dead-letters nothing and commits nothing for 12 s; unpaused → all 60 transactions stored once, the 8 expected alerts, report exit code 0. And with two monitors: one leaves during the outage, the survivor keeps the moved partitions paused (newly assigned or rewound), then processes everything once |
+  | **Total** | **247** | **1,000** | |
 
 - **Unit test design (xUnit v3, plain `Assert`):**
   - Rule tests assert **literal** thresholds, deliberately not `AmlThresholds`. If someone edits a constant, the
@@ -1047,13 +1104,13 @@ Every failure is one of three things: transient (retry soon), the environment (w
   - The monitor's logic is unit-tested without infrastructure where it can be: parsing and classification,
     failure classification by SQLSTATE, DLQ headers, backoff bounds, consumer configuration, options validation,
     the EF model (names, types, keys, pending migrations), and the report's math.
-- **Integration tests (Testcontainers.Kafka and Testcontainers.PostgreSql 4.17; 6 tests, about 50 s):**
+- **Integration tests (Testcontainers.Kafka and Testcontainers.PostgreSql 4.17; 7 tests, about 90 s):**
   - They run the **same images as docker-compose**: the tags are read from the `x-kafka-image` and `x-postgres-image`
     anchors in `docker-compose.yml`, which the test project copies next to its assembly. The two can't drift, and
     there's no second copy of an image on a tight disk.
   - One Kafka and one PostgreSQL container for the whole run (an xUnit v3 assembly fixture). Each test creates its
     own topics, consumer group and database, so tests run in parallel without seeing each other's data. The outage
-    test pauses a **private** PostgreSQL container, so it can't freeze another test's database.
+    tests pause a **private** PostgreSQL container each, so they can't freeze another test's database.
   - The monitor runs in-process with `Program`'s own registrations (`AddMonitor`, `AddMonitorWorker`), in
     Development, so it migrates its test database exactly as it does locally.
   - Writing them found two races, both in the test code (sub-agent B): topics created but not yet visible in the
@@ -1092,6 +1149,7 @@ Windows 11, Docker Desktop 29.5.3, SDK 10.0.404.
 | Check | Result |
 |---|---|
 | Stack | kafka and postgres `healthy`, kafka-init `Exited (0)`, kafka-ui up |
+| Ports | `Get-NetTCPConnection -State Listen`: `com.docker.backend` on `127.0.0.1:9092`, `127.0.0.1:8081` and `127.0.0.1:5435` only |
 | Monitor start | `Database ready (Development): 1 migrations applied`; `Assigned +[0,1,2], now owns [0,1,2]` |
 | `demo all` → report | 4 alerts, one per pattern, on the expected trigger transactions; 0 on the 4 near-misses; exit code 0 |
 | Stream, ~6 minutes in two runs → report | over everything in the topic by then (the stream plus earlier demos): 1,426 messages; 24 of 24 trigger batches detected exactly once; 0 alerts on 1,302 normal-traffic messages and on 54 near-miss messages in 23 batches; 0 duplicates; exit code 0 |
@@ -1103,7 +1161,7 @@ Windows 11, Docker Desktop 29.5.3, SDK 10.0.404.
 | `docker compose stop postgres` / `start` | `OUTAGE … Paused [0,1,2] and holding p0@4`, no DLQ records, lag grew; after start `Outage over: p0@4 processed after 00:00:37.99. Resumed [0,1,2]`; report 0 duplicates, nothing missing |
 | Offset reset to earliest (replay) | `redelivered 42`, 0 new rows, alerts unchanged |
 | Report, sources down | wrong Kafka port → exit 2; wrong PostgreSQL port → exit 2; `report extra` → usage, exit 1 |
-| `dotnet test` | 981 of 981 passed (975 unit cases, 6 integration tests; the integration suite took 52 s); build with 0 warnings |
+| `dotnet test` | after the review fixes: 1,000 of 1,000 passed (993 unit cases, 7 integration tests; the integration suite took 88 s); build with 0 warnings |
 
 ---
 

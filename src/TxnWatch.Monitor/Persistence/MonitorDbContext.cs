@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using TxnWatch.Domain.Rules;
+using TxnWatch.Monitor.Processing;
 
 namespace TxnWatch.Monitor.Persistence;
 
@@ -34,7 +35,7 @@ internal sealed class MonitorDbContext(DbContextOptions<MonitorDbContext> option
             t.HasKey(x => x.TransactionId);
 
             // Money: numeric(18,2), i.e. up to 9,999,999,999,999,999.99. Never a float.
-            t.Property(x => x.Amount).HasPrecision(18, 2);
+            t.Property(x => x.Amount).HasPrecision(PostgresPrecision.AmountPrecision, PostgresPrecision.AmountScale);
             t.Property(x => x.Currency).HasMaxLength(3).IsFixedLength();
             t.Property(x => x.CounterpartyCountry).HasMaxLength(2).IsFixedLength();
 

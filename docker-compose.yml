@@ -1,6 +1,7 @@
 # Local infrastructure for TxnWatch: one KRaft Kafka node, topics provisioned by an init container,
 # Kafka UI, and PostgreSQL for the monitor's transactions and alerts.
-# The generator and the monitor run on the host (dotnet run) and connect to 127.0.0.1:9092 and 127.0.0.1:5432.
+# The generator and the monitor run on the host (dotnet run) and connect to 127.0.0.1:9092 and, for the monitor,
+# 127.0.0.1:${POSTGRES_PORT} (5435 in .env.example, which the monitor's dev connection string uses).
 # Every published port is bound to 127.0.0.1 only: plaintext Kafka and an unauthenticated UI must not be
 # reachable from the network.
 # Every setting is explained in BUILD_NOTES.md.

@@ -54,6 +54,7 @@ internal sealed class MonitorHarness : IAsyncDisposable
         var logs = new LogCapture();
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logs);
+        builder.Logging.AddFilter<LogCapture>("TxnWatch", LogLevel.Debug);
 
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -118,11 +119,16 @@ internal sealed class MonitorHarness : IAsyncDisposable
         new(new DbContextOptionsBuilder<MonitorDbContext>().UseNpgsql(run.ConnectionString).Options);
 }
 
-/// <summary>Keeps the last warnings and errors the host logged, so a timed-out wait can say what the monitor was complaining about.</summary>
+/// <summary>
+/// Keeps the last warnings and errors the host logged, so a timed-out wait can say what the monitor was complaining
+/// about, and every Debug-or-above event of the monitor's own (TxnWatch.*) with its structured values, so a test can
+/// see which code path ran (e.g. event 3505, "Newly assigned [..] paused until the outage ends").
+/// </summary>
 internal sealed class LogCapture : ILoggerProvider
 {
     private const int Capacity = 25;
     private readonly ConcurrentQueue<string> lines = new();
+    private readonly ConcurrentQueue<LogEvent> events = new();
 
     public ILogger CreateLogger(string categoryName) => new CaptureLogger(categoryName, this);
 
@@ -131,6 +137,9 @@ internal sealed class LogCapture : ILoggerProvider
     }
 
     public string Recent() => lines.IsEmpty ? "(no warnings or errors logged)" : string.Join(Environment.NewLine, lines);
+
+    /// <summary>The monitor's events with these ids, oldest first.</summary>
+    public List<LogEvent> Events(params int[] eventIds) => events.Where(e => eventIds.Contains(e.Id)).ToList();
 
     private void Add(string line)
     {
@@ -142,18 +151,44 @@ internal sealed class LogCapture : ILoggerProvider
 
     private sealed class CaptureLogger(string category, LogCapture owner) : ILogger
     {
+        private readonly bool isMonitor = category.StartsWith("TxnWatch.", StringComparison.Ordinal);
+
         public IDisposable? BeginScope<TState>(TState state)
             where TState : notnull => null;
 
-        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning;
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Warning || (isMonitor && logLevel >= LogLevel.Debug);
 
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
         {
-            if (IsEnabled(logLevel))
+            if (!IsEnabled(logLevel))
+            {
+                return;
+            }
+
+            var text = formatter(state, exception);
+            if (isMonitor && eventId.Id != 0)
+            {
+                var values = state is IEnumerable<KeyValuePair<string, object?>> pairs
+                    ? pairs.GroupBy(p => p.Key, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.Last().Value, StringComparer.Ordinal)
+                    : [];
+                owner.events.Enqueue(new LogEvent(eventId.Id, text, values));
+            }
+
+            if (logLevel >= LogLevel.Warning)
             {
                 var shortCategory = category[(category.LastIndexOf('.') + 1)..];
-                owner.Add($"[{logLevel}] {shortCategory}: {formatter(state, exception)}{(exception is null ? string.Empty : " | " + exception.GetType().Name + ": " + exception.Message)}");
+                owner.Add($"[{logLevel}] {shortCategory}: {text}{(exception is null ? string.Empty : " | " + exception.GetType().Name + ": " + exception.Message)}");
             }
         }
     }
+}
+
+/// <summary>One monitor log event: its id, rendered text and structured values (e.g. "Owned" → "0,2").</summary>
+internal sealed record LogEvent(int Id, string Text, IReadOnlyDictionary<string, object?> Values)
+{
+    /// <summary>A partition list value as the monitor formats it ("0,2"), parsed; empty for "".</summary>
+    public List<int> Partitions(string name) =>
+        Values.TryGetValue(name, out var value) && value is string { Length: > 0 } text
+            ? text.Split(',').Select(p => int.Parse(p, System.Globalization.CultureInfo.InvariantCulture)).ToList()
+            : [];
 }

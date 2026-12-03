@@ -18,6 +18,9 @@ public class FailureClassifierTests
     [InlineData("57P03", "Outage")] // cannot connect now (starting up)
     [InlineData("40001", "Outage")] // serialization failure
     [InlineData("40P01", "Outage")] // deadlock
+    [InlineData("55P03", "Outage")] // lock not available (lock_timeout)
+    [InlineData("57014", "Outage")] // query cancelled (statement_timeout)
+    [InlineData("25006", "Outage")] // read-only transaction (connected to a standby after a failover)
     [InlineData("28P01", "Outage")] // invalid password
     [InlineData("28000", "Outage")] // invalid authorization
     [InlineData("3D000", "Outage")] // database does not exist
@@ -44,6 +47,9 @@ public class FailureClassifierTests
     [InlineData("57P03", true)]
     [InlineData("40001", true)]
     [InlineData("40P01", true)]
+    [InlineData("55P03", true)]
+    [InlineData("57014", true)] // the server's timeout, like a client-side TimeoutException
+    [InlineData("25006", false)] // an outage, but a standby doesn't become the primary in 200 ms
     [InlineData("28P01", false)] // an outage, but retrying in 200 ms won't fix a password
     [InlineData("42P01", false)]
     [InlineData("22003", false)]

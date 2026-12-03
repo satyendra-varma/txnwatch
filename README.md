@@ -52,6 +52,9 @@ real-world false-positive rates. See [BUILD_NOTES](BUILD_NOTES.md#normal-traffic
 - About **1.8 GB of disk** for the three images (`apache/kafka:4.4.0` ≈ 705 MB, `kafbat/kafka-ui:v1.5.1` ≈ 619 MB,
   `postgres:18.7-alpine3.24` ≈ 434 MB), plus the Kafka and PostgreSQL volumes (Kafka is bounded by 3-day retention).
 - Free ports **9092** (Kafka), **8081** (Kafka UI) and **5435** (PostgreSQL), or whatever you set in `.env`.
+- Only if you change the database schema: `dotnet tool restore` once, for the pinned EF Core tools (see
+  [Changing the database schema](#changing-the-database-schema)). Running the apps doesn't need it: in
+  Development the monitor applies its migrations itself.
 
 All three ports are published on `127.0.0.1` only, so the plaintext broker, the login-free UI and the
 development database aren't reachable from your network.
@@ -225,14 +228,15 @@ Start PostgreSQL again:
 docker compose start postgres
 ```
 
-Within the next backoff (at most 30 s) it logs `Outage over: p…@… processed after …. Resumed [0,1,2]` and works
-through the backlog. The report afterwards: 0 duplicates, nothing missing.
+Within about 40 s it logs `Outage over: p…@… processed after …. Resumed [0,1,2]` and works through the
+backlog. (The backoff between retries caps at 30 s, and with the database down each retry itself takes about 10 s,
+so the next successful one can be up to ~40 s away.) The report afterwards: 0 duplicates, nothing missing.
 
 ### Tests
 
-981 tests: 232 unit test methods, which the runner reports as 975 cases because theories run once per input
-(mostly 25 random seeds per scenario), and 6 integration tests. The integration tests start their own Kafka and
-PostgreSQL containers with Testcontainers, so Docker must be running; they take about a minute and don't touch the
+1,000 tests: 240 unit test methods, which the runner reports as 993 cases because theories run once per input
+(mostly 25 random seeds per scenario), and 7 integration tests. The integration tests start their own Kafka and
+PostgreSQL containers with Testcontainers, so Docker must be running; they take about 90 s and don't touch the
 compose stack. What each test class covers is in [BUILD_NOTES](BUILD_NOTES.md#tests-and-ci).
 
 ```powershell

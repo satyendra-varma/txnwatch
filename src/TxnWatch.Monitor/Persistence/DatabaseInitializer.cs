@@ -38,7 +38,7 @@ internal sealed class DatabaseInitializer(
             }
             catch (Exception ex) when (FailureClassifier.IsTransient(ex) && !cancellationToken.IsCancellationRequested)
             {
-                logger.DatabaseNotReady(attempt, delay, ex.GetBaseException().Message);
+                logger.DatabaseNotReady(attempt, delay, ExceptionText.OneLine(ex.GetBaseException().Message));
                 await Task.Delay(delay, time, cancellationToken);
                 delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, MaxDelay.Ticks));
             }
