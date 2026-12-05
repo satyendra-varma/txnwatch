@@ -3,6 +3,8 @@
 One entry per decision: **what**, **why**, and **Simplification** where this is not production-grade.
 Milestones 1 and 2 are built. Anything said about M3–M7 is a plan, and is labelled as one.
 
+M2 (2026-12-04): TxnWatch.Monitor (group aml-monitor) → PostgreSQL 18. 4 pure Domain rules over event-time windows; transaction row = inbox (INSERT … ON CONFLICT DO NOTHING) + UNIQUE (TransactionId, RuleId); offsets stored after the DB commit, auto-committed every 5 s and on handover. DLQ only for messages that can never succeed (9 error headers); DB outage → pause, never DLQ. Verified: hard kill, an accidental full reboot (6 redelivered, 0 duplicates), 2 monitors (KIP-848 and classic), DB stop/start. 247 test methods / 1,000 cases. Not exercised: a held message's partition revoked during an outage; lost partitions; two monitors migrating at the same instant. Simplifications: 1 broker, migrations at startup (Development only), dev password, DLQ is at-least-once, no DLQ replay tool.
+
 - [Kafka for a RabbitMQ user](#kafka-for-a-rabbitmq-user)
 - [Consuming, for a RabbitMQ/MassTransit user](#consuming-for-a-rabbitmqmasstransit-user)
 - [Solution and build](#solution-and-build)

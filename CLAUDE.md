@@ -40,6 +40,12 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Finish each milestone with: `dotnet test` green, a summary, `docker system df`, and free space on S:.
 
+\- PostgreSQL runs on 127.0.0.1:5435 via .env (5432 is a native Windows PostgreSQL service; 5433–5434 belong to other containers).
+
+\- Plans: save the approved plan to docs/plans/M<n>-plan.md, then build from that file in a fresh session.
+
+\- Sub-agents build with --artifacts-path under .artifacts/ (git-ignored); delete it at the end.
+
 
 
 \## Commands
@@ -49,4 +55,6 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 \- Build and test: `dotnet build`, `dotnet test`
 
 \- Generator: `dotnet run --project src/TxnWatch.Generator` (demos: `-- demo list`, `-- demo <scenario>`, `-- demo all`)
+
+\- Monitor: dotnet run --project src/TxnWatch.Monitor (report: -- report)
 
