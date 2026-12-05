@@ -3,6 +3,8 @@
     <Project Path="src/TxnWatch.Contracts/TxnWatch.Contracts.csproj" />
     <Project Path="src/TxnWatch.Domain/TxnWatch.Domain.csproj" />
     <Project Path="src/TxnWatch.Generator/TxnWatch.Generator.csproj" />
+    <Project Path="src/TxnWatch.Kafka/TxnWatch.Kafka.csproj" />
+    <Project Path="src/TxnWatch.Monitor/TxnWatch.Monitor.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TxnWatch.IntegrationTests/TxnWatch.IntegrationTests.csproj" />

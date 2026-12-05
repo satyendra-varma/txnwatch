@@ -1,6 +1,6 @@
 using TxnWatch.Contracts;
 using TxnWatch.Generator.Traffic;
-using TxnWatch.UnitTests.Rules;
+using TxnWatch.Domain.Rules;
 using TxnWatch.UnitTests.Support;
 
 namespace TxnWatch.UnitTests.Scenarios;
@@ -17,13 +17,13 @@ internal static class ScenarioTestData
         ScenarioNames.HighRiskCountry, ScenarioNames.HighRiskCountryNearMiss,
     ];
 
-    /// <summary>The rule each scenario must fire; null means the near-miss must fire nothing.</summary>
-    public static AmlRule? ExpectedRule(string scenario) => scenario switch
+    /// <summary>The rule id each scenario must fire; null means the near-miss must fire nothing.</summary>
+    public static string? ExpectedRule(string scenario) => scenario switch
     {
-        ScenarioNames.LargeCash => AmlRule.LargeCash,
-        ScenarioNames.Structuring => AmlRule.Structuring,
-        ScenarioNames.Velocity => AmlRule.Velocity,
-        ScenarioNames.HighRiskCountry => AmlRule.HighRiskCountry,
+        ScenarioNames.LargeCash => RuleIds.LargeCash,
+        ScenarioNames.Structuring => RuleIds.Structuring,
+        ScenarioNames.Velocity => RuleIds.Velocity,
+        ScenarioNames.HighRiskCountry => RuleIds.HighRiskCountry,
         _ => null,
     };
 

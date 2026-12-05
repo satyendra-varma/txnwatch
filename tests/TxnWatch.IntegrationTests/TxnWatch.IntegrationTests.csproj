@@ -4,17 +4,21 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TxnWatch.Domain\TxnWatch.Domain.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Generator\TxnWatch.Generator.csproj" />
+    <ProjectReference Include="..\..\src\TxnWatch.Monitor\TxnWatch.Monitor.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Testcontainers.Kafka" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- KafkaRoundTripTests reads the Kafka image tag from it, so compose and the test can't drift apart. -->
+    <!-- ComposeImages reads the Kafka and PostgreSQL image tags from it, so compose and the tests can't drift apart. -->
     <None Include="..\..\docker-compose.yml" Link="docker-compose.yml" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -2,7 +2,7 @@ namespace TxnWatch.Domain;
 
 /// <summary>
 /// The AML rule boundaries, in one place. The generator builds its scenarios from these values;
-/// M2's rules will evaluate against them. Unit tests deliberately assert literal amounts instead of
+/// the rules in <c>Rules/</c> evaluate against them. Unit tests deliberately assert literal amounts instead of
 /// these constants, so changing a threshold here fails a test instead of silently moving both sides.
 /// </summary>
 public static class AmlThresholds

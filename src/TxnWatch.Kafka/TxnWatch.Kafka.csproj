@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Kafka plumbing that both the Generator (producer) and the Monitor (consumer + DLQ producer) use.
+       Contracts stays free of Confluent.Kafka; this project is where the client library comes in. -->
+  <PropertyGroup>
+    <RootNamespace>TxnWatch.Kafka</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Confluent.Kafka" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+</Project>

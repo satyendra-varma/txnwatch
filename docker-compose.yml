@@ -1,11 +1,16 @@
-# Local Kafka for TxnWatch: one KRaft node, topics provisioned by an init container, Kafka UI.
-# The generator runs on the host (dotnet run) and connects to 127.0.0.1:9092.
+# Local infrastructure for TxnWatch: one KRaft Kafka node, topics provisioned by an init container,
+# Kafka UI, and PostgreSQL for the monitor's transactions and alerts.
+# The generator and the monitor run on the host (dotnet run) and connect to 127.0.0.1:9092 and, for the monitor,
+# 127.0.0.1:${POSTGRES_PORT} (5435 in .env.example, which the monitor's dev connection string uses).
 # Every published port is bound to 127.0.0.1 only: plaintext Kafka and an unauthenticated UI must not be
 # reachable from the network.
 # Every setting is explained in BUILD_NOTES.md.
 name: txnwatch
 
 x-kafka-image: &kafka-image apache/kafka:4.4.0
+# Latest 18.x, not 19.0: 19 went GA on 2026-11-19; 18 is mature and better tested with Npgsql 10.
+# The integration tests read both tags from these anchors, so they can't drift from local dev.
+x-postgres-image: &postgres-image postgres:18.7-alpine3.24
 
 services:
   kafka:
@@ -25,8 +30,8 @@ services:
       CLUSTER_ID: txnwatch-local-cluster1
 
       # --- Listeners: where the broker binds vs. the address it hands back to clients ---
-      #   INTERNAL  kafka:29092     other containers (kafka-init, kafka-ui, M2 monitor later)
-      #   EXTERNAL  127.0.0.1:9092  programs on the host (the generator via dotnet run)
+      #   INTERNAL  kafka:29092     other containers (kafka-init, kafka-ui)
+      #   EXTERNAL  127.0.0.1:9092  programs on the host (generator and monitor via dotnet run)
       #   CONTROLLER kafka:9093     KRaft quorum traffic, never published
       KAFKA_LISTENERS: INTERNAL://0.0.0.0:29092,EXTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
       KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://127.0.0.1:9092
@@ -97,5 +102,35 @@ services:
         limits:
           memory: 512m
 
+  postgres:
+    image: *postgres-image
+    container_name: txnwatch-postgres
+    ports:
+      # Loopback only, like Kafka. POSTGRES_PORT moves the host port if 5432 is taken by another PostgreSQL.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    environment:
+      # No credentials in this file: they come from .env (git-ignored). The :? form stops compose with a
+      # clear message instead of starting a database with an empty password.
+      POSTGRES_DB: ${POSTGRES_DB:?copy .env.example to .env}
+      POSTGRES_USER: ${POSTGRES_USER:?copy .env.example to .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+    volumes:
+      # PostgreSQL 18+ images keep data in /var/lib/postgresql/<major>/docker, so the volume is the parent
+      # folder (not .../data as in 17 and earlier). A later major upgrade then sits next to the old data.
+      - postgres-data:/var/lib/postgresql
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+    healthcheck:
+      # Accepting connections on the configured database, checked inside the container ($$ = container's env).
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+      start_interval: 1s
+
 volumes:
   kafka-data:
+  postgres-data:
