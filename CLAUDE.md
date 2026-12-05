@@ -46,6 +46,12 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Sub-agents build with --artifacts-path under .artifacts/ (git-ignored); delete it at the end.
 
+\- Never stop or reconfigure the native `postgresql-x64-15` Windows service, or other projects' containers (`bodychiselers-dev-*`). Only touch `txnwatch-*` containers and volumes.
+
+\- Stop a monitor with Ctrl+C: it commits and leaves the group in about a second. Killing the process, or closing the terminal tab it runs in, is a hard kill: the next monitor in the group then waits ~45 s for the session timeout.
+
+\- Git's "LF will be replaced by CRLF" warnings are expected (core.autocrlf=true; files are LF in the index and in the working tree). Don't change line endings.
+
 
 
 \## Commands
@@ -57,4 +63,18 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 \- Generator: `dotnet run --project src/TxnWatch.Generator` (demos: `-- demo list`, `-- demo <scenario>`, `-- demo all`)
 
 \- Monitor: dotnet run --project src/TxnWatch.Monitor (report: -- report)
+
+\- After a Windows reboot, Docker Desktop doesn't start by itself: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"`, wait until `docker info` answers, then `docker compose up -d`.
+
+\- One integration test class, after `dotnet build`: `tests/TxnWatch.IntegrationTests/bin/Debug/net10.0/TxnWatch.IntegrationTests.exe -class TxnWatch.IntegrationTests.DatabaseOutageTests` (or `-method <full name>`; add `-showLiveOutput` to see test output). Docker must be running. `-list tests` on a test exe lists methods; case counts come from the `dotnet test` summary.
+
+\- Kafka UI's REST API for scripted checks (cluster name `txnwatch-local`): `http://127.0.0.1:8081/api/clusters/txnwatch-local/consumer-groups/aml-monitor` (state, lag); DLQ records with headers: `http://127.0.0.1:8081/api/clusters/txnwatch-local/topics/transactions.dlq/messages/v2?mode=EARLIEST&limit=50`.
+
+
+
+\## Status (2026-12-05)
+
+\- M1 and M2 are merged to main (PR #2). Next is M3 (BUILD\_NOTES, "Not built yet"): plan it into docs/plans/M3-plan.md first, then build on a new branch from main.
+
+\- The local stack keeps every earlier run, so the report covers all of it (1,461 messages at the end of M2). The DLQ has 18 records for 10 distinct messages: the 2-monitor Classic demo's group `aml-monitor-classic` dead-lettered them again, and 2 early dev-time broken messages without an `x-demo-scenario` header show up in the report as normal traffic "sent but not stored". For a clean slate, see "Start over" in the README.
 
