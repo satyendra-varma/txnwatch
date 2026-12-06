@@ -1,0 +1,178 @@
+<dashboard version="2" theme="dark">
+  <label>TxnWatch overview</label>
+  <description>AML transaction monitoring: what the generator and the monitor did, from their logs in index txnwatch.</description>
+  <definition><![CDATA[
+{
+  "title": "TxnWatch overview",
+  "description": "Logs of txnwatch-generator and txnwatch-monitor (index txnwatch). Follow one transaction with its TraceId in the box at the bottom.",
+  "inputs": {
+    "input_time": {
+      "type": "input.timerange",
+      "title": "Time range",
+      "options": {
+        "token": "global_time",
+        "defaultValue": "-24h@h,now"
+      }
+    },
+    "input_trace": {
+      "type": "input.text",
+      "title": "TraceId (32 hex characters)",
+      "options": {
+        "token": "trace_id",
+        "defaultValue": "00000000000000000000000000000000"
+      }
+    }
+  },
+  "defaults": {
+    "dataSources": {
+      "ds.search": {
+        "options": {
+          "queryParameters": {
+            "earliest": "$global_time.earliest$",
+            "latest": "$global_time.latest$"
+          }
+        }
+      }
+    }
+  },
+  "dataSources": {
+    "ds_processed": {
+      "type": "ds.search",
+      "name": "Transactions processed",
+      "options": {
+        "query": "index=txnwatch EventName=TransactionProcessed | stats count"
+      }
+    },
+    "ds_alerts": {
+      "type": "ds.search",
+      "name": "Alerts raised",
+      "options": {
+        "query": "index=txnwatch EventName=AlertRaised | stats count"
+      }
+    },
+    "ds_dead": {
+      "type": "ds.search",
+      "name": "Dead-lettered",
+      "options": {
+        "query": "index=txnwatch EventName=DeadLettered | stats count"
+      }
+    },
+    "ds_alerts_rule": {
+      "type": "ds.search",
+      "name": "Alerts per rule over time",
+      "options": {
+        "query": "index=txnwatch EventName=AlertRaised | timechart count by RuleId"
+      }
+    },
+    "ds_dlq_reason": {
+      "type": "ds.search",
+      "name": "Dead letters by reason",
+      "options": {
+        "query": "index=txnwatch EventName=DeadLettered | stats count by ErrorType"
+      }
+    },
+    "ds_problems": {
+      "type": "ds.search",
+      "name": "Warnings and errors per program",
+      "options": {
+        "query": "index=txnwatch Level IN (Warning, Error, Fatal) | stats count by service, Level"
+      }
+    },
+    "ds_redelivered": {
+      "type": "ds.search",
+      "name": "Redeliveries skipped",
+      "options": {
+        "query": "index=txnwatch EventName=AlreadyProcessed | timechart count"
+      }
+    },
+    "ds_outages": {
+      "type": "ds.search",
+      "name": "Outage pauses and resumes",
+      "options": {
+        "query": "index=txnwatch EventName IN (OutagePaused, OutageResumed) | sort 0 _time | table _time EventName Message Error PausedFor"
+      }
+    },
+    "ds_trace": {
+      "type": "ds.search",
+      "name": "One transaction's journey",
+      "options": {
+        "query": "| savedsearch \"TxnWatch - follow a trace\" trace_id=\"$trace_id$\""
+      }
+    }
+  },
+  "visualizations": {
+    "viz_processed": {
+      "type": "splunk.singlevalue",
+      "title": "Transactions processed",
+      "description": "Monitor events TransactionProcessed (Debug level: only present where the monitor logs at Debug).",
+      "dataSources": { "primary": "ds_processed" }
+    },
+    "viz_alerts": {
+      "type": "splunk.singlevalue",
+      "title": "Alerts raised",
+      "description": "Monitor events AlertRaised: one per rule that fired.",
+      "dataSources": { "primary": "ds_alerts" }
+    },
+    "viz_dead": {
+      "type": "splunk.singlevalue",
+      "title": "Dead-lettered",
+      "description": "Messages moved to the dead letter topic. Should normally be 0.",
+      "dataSources": { "primary": "ds_dead" }
+    },
+    "viz_alerts_rule": {
+      "type": "splunk.column",
+      "title": "Alerts per rule over time",
+      "description": "large-cash, structuring, velocity, high-risk-country.",
+      "dataSources": { "primary": "ds_alerts_rule" },
+      "options": { "stackMode": "stacked" }
+    },
+    "viz_dlq_reason": {
+      "type": "splunk.bar",
+      "title": "Dead letters by reason",
+      "description": "ErrorType: DeserializationFailed, UnsupportedSchemaVersion, ValidationFailed, ProcessingFailed.",
+      "dataSources": { "primary": "ds_dlq_reason" }
+    },
+    "viz_problems": {
+      "type": "splunk.table",
+      "title": "Warnings and errors per program",
+      "description": "Level Warning, Error or Fatal, by service (txnwatch-generator or txnwatch-monitor).",
+      "dataSources": { "primary": "ds_problems" }
+    },
+    "viz_redelivered": {
+      "type": "splunk.line",
+      "title": "Redeliveries skipped",
+      "description": "AlreadyProcessed: Kafka delivered a message again and the monitor recognised it and skipped it.",
+      "dataSources": { "primary": "ds_redelivered" }
+    },
+    "viz_outages": {
+      "type": "splunk.table",
+      "title": "Outage pauses and resumes",
+      "description": "The monitor pauses when the database is down (OutagePaused) and continues later (OutageResumed).",
+      "dataSources": { "primary": "ds_outages" }
+    },
+    "viz_trace": {
+      "type": "splunk.table",
+      "title": "Follow one transaction",
+      "description": "Paste a TraceId in the box at the top. Get one from the generator demo output (the TraceId column; the row marked '<- alert' raises an alert). The default zeros match nothing, so the table stays empty.",
+      "dataSources": { "primary": "ds_trace" }
+    }
+  },
+  "layout": {
+    "type": "grid",
+    "options": { "width": 1440, "height": 1300 },
+    "structure": [
+      { "item": "viz_processed",   "type": "block", "position": { "x": 0,   "y": 0,   "w": 480, "h": 140 } },
+      { "item": "viz_alerts",      "type": "block", "position": { "x": 480, "y": 0,   "w": 480, "h": 140 } },
+      { "item": "viz_dead",        "type": "block", "position": { "x": 960, "y": 0,   "w": 480, "h": 140 } },
+      { "item": "viz_alerts_rule", "type": "block", "position": { "x": 0,   "y": 140, "w": 960, "h": 300 } },
+      { "item": "viz_dlq_reason",  "type": "block", "position": { "x": 960, "y": 140, "w": 480, "h": 300 } },
+      { "item": "viz_problems",    "type": "block", "position": { "x": 0,   "y": 440, "w": 480, "h": 280 } },
+      { "item": "viz_redelivered", "type": "block", "position": { "x": 480, "y": 440, "w": 960, "h": 280 } },
+      { "item": "viz_outages",     "type": "block", "position": { "x": 0,   "y": 720, "w": 1440, "h": 260 } },
+      { "item": "viz_trace",       "type": "block", "position": { "x": 0,   "y": 980, "w": 1440, "h": 320 } }
+    ],
+    "globalInputs": [ "input_time", "input_trace" ]
+  }
+}
+  ]]></definition>
+</dashboard>
