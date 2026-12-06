@@ -7,11 +7,16 @@ real customers or real money.
 - **Milestone 1:** a local Kafka in Docker, and `TxnWatch.Generator`, a worker that produces fake transactions to
   Kafka keyed by account, injects four AML patterns (and a near-miss for each) at a configurable rate, and fires any
   of them on demand.
-- **Milestone 2 (this one):** `TxnWatch.Monitor`, a Kafka consumer group (`aml-monitor`) that evaluates the four
+- **Milestone 2:** `TxnWatch.Monitor`, a Kafka consumer group (`aml-monitor`) that evaluates the four
   rules over event-time windows and saves transactions and alerts to PostgreSQL. It is idempotent (a redelivered
   message is recognised and skipped), sends messages that can never succeed to a dead-letter topic, and pauses
   instead of failing while PostgreSQL is down. A `report` command proves after a crash that nothing was missed and
   nothing was alerted twice.
+- **Milestone 3 (this one):** logs from both programs go to a local **Splunk** (optional, its own compose profile)
+  through its HTTP Event Collector, over verified TLS, with account ids masked. Every transaction carries one
+  **TraceId** from the generator through Kafka to the monitor's logs, its database row, its alert and its dead
+  letter, so one search shows a single transaction's whole journey. A Splunk app in the repo adds a dashboard, saved
+  searches and a dead-letter alert.
 
 See [BUILD_NOTES.md](BUILD_NOTES.md) for every design decision and what each one simplifies.
 
@@ -20,17 +25,23 @@ See [BUILD_NOTES.md](BUILD_NOTES.md) for every design decision and what each one
 ┌──────────────────────┐ 127.0.0.1:9092   ┌───────────────────────────────┐
 │ TxnWatch.Generator   │ ───────────────▶ │ kafka (KRaft, 1 node)         │
 │  stream ─┐           │ key = accountId  │  ├─ transactions      3 parts │
-│  demo   ─┴ producer  │                  │  └─ transactions.dlq  1 part  │
+│  demo   ─┴ producer  │ + traceparent    │  └─ transactions.dlq  1 part  │
 └──────────────────────┘                  │ kafka-init (creates topics)   │
 ┌──────────────────────┐ ◀─ consume ───── │ kafka-ui  ◀── 127.0.0.1:8081  │
 │ TxnWatch.Monitor     │ ── dead letters ▶│                               │
 │  group aml-monitor   │                  │ postgres 18                   │
 │  rules → alerts      │ 127.0.0.1:5435 ─▶│  transactions, alerts         │
-│  report              │                  └───────────────────────────────┘
-└──────────────────────┘
+│  report              │                  │  (trace_id on both)           │
+└──────────────────────┘                  ├ - - - - profile "splunk" - - -┤
+  both programs' logs, JSON over HTTPS    │ splunk 10.6.2                 │
+  (HEC, 127.0.0.1:8088, token) ─────────▶ │  index txnwatch, TxnWatch app │
+                                          │  web UI ◀── 127.0.0.1:8000    │
+                                          │ splunk-certs, splunk-init     │
+                                          └───────────────────────────────┘
 ```
 
-(Ports as in `.env.example`; without a `.env` the defaults would be 8080 and 5432.)
+(Ports as in `.env.example`; without a `.env` the defaults would be 8080 and 5432. Splunk's REST port, 8089, is
+on `127.0.0.1` too.)
 
 ## The four patterns
 
@@ -52,6 +63,8 @@ real-world false-positive rates. See [BUILD_NOTES](BUILD_NOTES.md#normal-traffic
 - About **1.8 GB of disk** for the three images (`apache/kafka:4.4.0` ≈ 705 MB, `kafbat/kafka-ui:v1.5.1` ≈ 619 MB,
   `postgres:18.7-alpine3.24` ≈ 434 MB), plus the Kafka and PostgreSQL volumes (Kafka is bounded by 3-day retention).
 - Free ports **9092** (Kafka), **8081** (Kafka UI) and **5435** (PostgreSQL), or whatever you set in `.env`.
+- Only for [Splunk](#splunk-milestone-3-optional): another **7.82 GB of disk** for its image, about **1.5 GB of
+  RAM**, and ports 8000, 8088 and 8089. Without it, both programs log to the console only.
 - Only if you change the database schema: `dotnet tool restore` once, for the pinned EF Core tools (see
   [Changing the database schema](#changing-the-database-schema)). Running the apps doesn't need it: in
   Development the monitor applies its migrations itself.
@@ -234,10 +247,12 @@ so the next successful one can be up to ~40 s away.) The report afterwards: 0 du
 
 ### Tests
 
-1,000 tests: 240 unit test methods, which the runner reports as 993 cases because theories run once per input
-(mostly 25 random seeds per scenario), and 7 integration tests. The integration tests start their own Kafka and
-PostgreSQL containers with Testcontainers, so Docker must be running; they take about 90 s and don't touch the
-compose stack. What each test class covers is in [BUILD_NOTES](BUILD_NOTES.md#tests-and-ci).
+1,174 tests: 333 unit test methods, which the runner reports as 1,165 cases because theories run once per input
+(mostly 25 random seeds per scenario), and 9 integration tests. Seven of them start their own Kafka and PostgreSQL
+containers with Testcontainers, so Docker must be running; they take about 2 minutes and don't touch the compose
+stack. The other two need the compose Splunk and report themselves skipped unless you ask for them (see
+[The Splunk end-to-end test](#the-splunk-end-to-end-test)). What each test class covers is in
+[BUILD_NOTES](BUILD_NOTES.md#tests-and-ci).
 
 ```powershell
 dotnet test
@@ -266,11 +281,158 @@ Or delete everything: messages, offsets, tables. Stop the containers and remove 
 docker compose down -v
 ```
 
+To remove Splunk too, containers and data, add the profile (the next Splunk start is a first start again, up to 15
+minutes). For Splunk's data alone, see [Remove Splunk's data only](#remove-splunks-data-only).
+
+```powershell
+docker compose --profile splunk down -v
+```
+
 Stop everything but keep the data:
 
 ```powershell
 docker compose down
 ```
+
+## Splunk (Milestone 3, optional)
+
+Both programs can send their logs to a local Splunk through its HTTP Event Collector (HEC), and every transaction
+carries one TraceId from the generator through Kafka to the monitor, its alert, its DLQ record and its database row.
+One search then shows a single transaction's whole journey. Splunk is opt-in: plain `docker compose up -d` doesn't
+start it, and without it both programs log to the console only.
+
+### What it needs
+
+- **Disk:** the `splunk/splunk:10.6.2` image is 2.16 GB to download and **7.82 GB unpacked**. Its two volumes reached
+  about 3.5 GB (`splunk-etc` 2.0 GB, mostly a copy of the image's own config; `splunk-var` 1.5 GB). Check your free
+  space first.
+- **RAM:** about 1.5 GB (the container is limited to 2 GB).
+- **Ports:** **8000** (web UI, HTTP), **8088** (HEC, HTTPS), **8089** (splunkd REST, HTTPS), all on `127.0.0.1`.
+  Change them in `.env` (`SPLUNK_WEB_PORT`, `SPLUNK_HEC_PORT`, `SPLUNK_MGMT_PORT`) if they're taken.
+- **Time:** the first start takes **up to 15 minutes** (10.5 on the build machine); later starts 1–3 minutes.
+- **A licence decision:** starting Splunk means accepting the Splunk General Terms and the image's licence. The
+  image runs a 60-day Enterprise trial with a 500 MB/day ingest limit.
+
+### Start it
+
+Read the terms (links in `.env.example`), then uncomment these two lines in **your** `.env`:
+
+```
+SPLUNK_START_ARGS=--accept-license
+SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com
+```
+
+Start everything, Splunk included:
+
+```powershell
+docker compose --profile splunk up -d
+```
+
+Wait until `splunk` is `healthy` and `splunk-certs` and `splunk-init` are `Exited (0)`:
+
+```powershell
+docker compose --profile splunk ps -a
+```
+
+`splunk-certs` created a private development CA in `docker/splunk/certs/` (git-ignored); HEC and the REST port serve
+a certificate signed by it, and the apps trust that CA and nothing else. `splunk-init` created the HEC token, limited
+to the `txnwatch` index.
+
+Give the apps the token. This copies `SPLUNK_HEC_TOKEN` from `.env` into your user-secrets
+(`%APPDATA%\Microsoft\UserSecrets\txnwatch-dev\secrets.json`), once per machine:
+
+```powershell
+./scripts/Set-SplunkDevSecrets.ps1
+```
+
+Log in at http://127.0.0.1:8000 as `admin` with the `SPLUNK_PASSWORD` from your `.env`, and open the **TxnWatch**
+app.
+
+### Follow a transaction
+
+Start the monitor as usual. Its first lines say where its logs go:
+`Splunk logging on: https://127.0.0.1:8088/, index txnwatch, TLS trusting the dev CA only`. Then fire the demos:
+
+```powershell
+dotnet run --project src/TxnWatch.Generator -- demo all
+```
+
+The demo prints a **TraceId** for every transaction and marks with `<- alert` the transaction that completes each
+trigger pattern. Paste one into the **TraceId** box of the TxnWatch **Overview** dashboard, or search for it in
+**Search**:
+
+```
+| savedsearch "TxnWatch - follow a trace" trace_id=<TraceId>
+```
+
+You get `TransactionProduced` (generator, with partition and offset) → `TransactionProcessed` (monitor) →
+`AlertRaised`, in time order. The same TraceId is in the Kafka message's `traceparent` header and in
+`alerts.trace_id` in PostgreSQL.
+
+For the dead-letter path, run `demo broken`: each broken message's TraceId shows `TransactionProduced` →
+(`ProcessingFailed` twice for the overflow) → `DeadLettered`. Within about a minute the **TxnWatch - DLQ: message
+dead-lettered** alert appears under **Activity → Triggered Alerts**.
+
+The **Overview** dashboard also shows alerts per rule, dead letters by reason, warnings and errors per program,
+redeliveries, and the monitor's pauses during a database outage. Ten ready-made queries, each explained, are in
+the [Splunk cheat sheet](BUILD_NOTES.md#splunk-cheat-sheet).
+
+Account ids are masked in every log line (`ACC-000042` → `****0042`). The **TxnWatch - masking check** saved search
+must return 0.
+
+**Mind the licence:** 500 MB a day, and under the Free licence three days over it in 30 block searching. A full day
+of the stream in Development (Debug, 5 msg/s) is about **350 MB**: 791 bytes per message, measured. Don't leave the
+generator stream running with Splunk up.
+
+### Stop Splunk mid-stream
+
+With the stream and the monitor running:
+
+```powershell
+docker compose stop splunk
+```
+
+Both programs keep working; each prints at most one `[Splunk logging] …` line a minute, and logging never waits
+for Splunk. Start it again and the queued events arrive (nothing is lost for an outage under about 10 minutes, as
+long as the programs keep running):
+
+```powershell
+docker compose --profile splunk start splunk
+```
+
+What is lost in longer outages is in [BUILD_NOTES](BUILD_NOTES.md#what-is-lost-when-splunk-is-down-measured).
+
+Splunk needs more than compose's default 10 seconds to shut down, so `docker compose stop splunk` kills it, and its
+next start repairs its indexes first. That repair can saturate the disk Docker shares with PostgreSQL, and the monitor
+can then fall up to a minute behind while Splunk starts (its commits wait for the disk, not for Splunk). The
+measurements are in [BUILD_NOTES](BUILD_NOTES.md#logging-must-never-slow-the-monitor-the-run-a-slowdown-investigated).
+
+### The Splunk end-to-end test
+
+Two tests run against the compose Splunk (they don't start their own): an event through the real logging pipeline,
+found again over the REST search with its TraceId and a masked account id; and the token refused for any index but
+`txnwatch`. Without the variable they report themselves skipped, which is what CI does:
+
+```powershell
+$env:TXNWATCH_SPLUNK_E2E = '1'; dotnet test --project tests/TxnWatch.IntegrationTests; Remove-Item Env:TXNWATCH_SPLUNK_E2E
+```
+
+They write a few events per run under `service=txnwatch-e2e-test`.
+
+### Remove Splunk's data only
+
+Stop Splunk and delete its two volumes; the next `--profile splunk up` starts from scratch (a first start again, up
+to 15 minutes), with the app's configuration recreated from `docker/splunk/apps/txnwatch`:
+
+```powershell
+docker compose --profile splunk rm -s -f splunk splunk-certs splunk-init
+```
+
+```powershell
+docker volume rm txnwatch_splunk-etc txnwatch_splunk-var
+```
+
+To also make new certificates, delete `docker/splunk/certs/` first.
 
 ## Configuration
 
@@ -324,6 +486,26 @@ Exit codes: 0 normal stop; 1 invalid configuration or an unexpected error; 2 a t
 refused the connection (wrong password, no such database); 3 a fatal Kafka client error. The report: 0 all checks
 passed, 4 a check failed, 2 Kafka or PostgreSQL unreachable, 1 bad arguments.
 
+### Splunk
+
+`appsettings.json`, section `Splunk`, the same in both programs. The base file has no `Url`, so Splunk is off unless
+an environment turns it on; `appsettings.Development.json` does.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Url` | none (off); `https://127.0.0.1:8088` in Development | HEC's address. https only: the token travels in a header |
+| `Token` | none | Development: user-secrets (`scripts/Set-SplunkDevSecrets.ps1`). Elsewhere: the environment variable `Splunk__Token`. Never in an appsettings file (a test checks) |
+| `Index` / `SourceType` | `txnwatch` / `txnwatch:log` | Where events go, and which parsing rules apply |
+| `TrustedCaFile` | none; the dev CA in Development | A PEM with the one CA trusted for HEC, relative to the program's folder. Unset: the operating system's trust store |
+| `QueueLimit` | `10000` | Events held in memory while Splunk is slow or down. When it's full, new events are dropped |
+| `BatchSizeLimit` | `100` | Events per request |
+| `BufferingTimeLimit` | `00:00:02` | A partial batch goes out after this |
+| `RetryTimeLimit` | `00:10:00` | A failing batch is retried with backoff until this, then dropped |
+
+Anything wrong in the section (no token, a plain-http Url, a missing CA file, a value that doesn't parse) turns
+Splunk off with one `Splunk logging off: <reason>` warning at startup, and the program runs with console logging.
+Logging never stops a program from starting.
+
 ### Changing the database schema
 
 The EF Core tools are a local tool pinned in `.config/dotnet-tools.json`. Restore them once, then add a migration
@@ -345,13 +527,21 @@ startup.
 ```
 src/TxnWatch.Domain        Transaction, enums, AML thresholds, and the four rules + rule engine. No dependencies.
 src/TxnWatch.Contracts     The v1 wire contract: TransactionEvent JSON, topic, header and dead-letter names. BCL only.
-src/TxnWatch.Kafka         Kafka plumbing shared by both apps: producer settings, topic probe, logging, headers.
+src/TxnWatch.Kafka         Kafka plumbing shared by both apps: producer settings, topic probe, logging, headers,
+                           W3C traceparent inject/extract.
+src/TxnWatch.Observability Splunk settings check, HEC sink and TLS trust, event formatter, account-id masking,
+                           rate-limited SelfLog, the ActivitySource both apps trace with.
 src/TxnWatch.Generator     Worker + demo command: scenarios, normal traffic, broken messages, Kafka producer.
 src/TxnWatch.Monitor       Consumer group, processing, DLQ, outage handling, EF Core persistence, report command.
-tests/TxnWatch.UnitTests   Rules at their boundaries, scenarios through the real engine, contract, monitor logic.
-tests/TxnWatch.IntegrationTests   Testcontainers: Kafka round trip, and the monitor end to end against Kafka + PostgreSQL.
+tests/TxnWatch.UnitTests   Rules at their boundaries, scenarios through the real engine, contract, monitor logic,
+                           masking, the HEC format, TLS trust, tracing.
+tests/TxnWatch.IntegrationTests   Testcontainers: Kafka round trip, and the monitor end to end against Kafka +
+                           PostgreSQL; the Splunk end-to-end tests (opt-in).
 docker-compose.yml, docker/kafka/create-topics.sh   Local Kafka, topic provisioning, Kafka UI, PostgreSQL.
-.env.example               Local compose settings (ports, PostgreSQL credentials); copy to .env.
+docker/splunk/             Splunk (profile "splunk"): the dev-CA script, the token provisioning script, Splunk's
+                           defaults, and apps/txnwatch, the Splunk app as code (index, props, searches, dashboard).
+scripts/Set-SplunkDevSecrets.ps1   Copies the HEC token from .env into the apps' user-secrets.
+.env.example               Local compose settings (ports, PostgreSQL credentials, Splunk); copy to .env.
 .config/dotnet-tools.json  Pinned dotnet-ef.
 ```
 
@@ -394,6 +584,60 @@ from `kafka-init`.
 It appears once right after Kafka starts, from the generator or from the monitor's dead-letter producer: the
 idempotent producer asks for a producer id while the broker is still loading its transaction coordinator. The
 client retries by itself; nothing is lost.
+
+### Splunk: the first start takes forever
+
+The first start on new volumes took 10.5 minutes on the build machine; the health check allows 15. Follow it with
+`docker logs -f txnwatch-splunk` (ansible prints each step; "Start Splunk via CLI" is the long one). Later starts
+take 1–3 minutes.
+
+### Splunk: a port is busy (8000, 8088, 8089)
+
+Set `SPLUNK_WEB_PORT`, `SPLUNK_HEC_PORT` or `SPLUNK_MGMT_PORT` in your `.env`. If you move HEC, also change
+`Splunk:Url` in both `appsettings.Development.json` files.
+
+### Splunk refuses to start: licence, or the trial expired
+
+Without the two licence lines uncommented in your `.env`, Splunk doesn't start: the image requires both. The trial
+runs 60 days
+from the first start (on the build machine, until 2027-02-04). After that, Splunk falls back to its Free licence:
+logs still arrive and the dashboard works, but the dead-letter alert never fires, the web UI has no login, and
+`splunk-init` and the Splunk end-to-end tests fail, because Free refuses remote REST logins. Start a new trial by
+removing Splunk's data ([Remove Splunk's data only](#remove-splunks-data-only)).
+
+### Splunk: certificate errors
+
+`splunk-certs` makes the dev CA and Splunk's certificate once, valid for a year, in `docker/splunk/certs/`. To make
+new ones, stop Splunk, delete that folder, and run `docker compose --profile splunk up -d` again; both programs
+pick up the new CA at their next start.
+
+### Splunk was killed (`OOMKilled`) or is slow
+
+`docker inspect -f "{{.State.OOMKilled}}" txnwatch-splunk`. The container is limited to 2 GB and used about
+1.5 GB on the build machine. If it was killed, raise `memory:` under `splunk` in `docker-compose.yml`.
+
+### A Splunk setting "doesn't work"
+
+Splunk merges its configuration from several places. Ask it what it actually uses, and which file each line comes
+from (run as the `splunk` user; as root it shows only the defaults):
+
+```powershell
+docker exec -u splunk txnwatch-splunk /opt/splunk/bin/splunk btool props list txnwatch:log --debug
+```
+
+### No events in Splunk
+
+Look at the first lines of the monitor or the generator. `Splunk logging on: https://127.0.0.1:8088/, …` means it's
+sending; `Splunk logging off: <reason>` says what's missing, most often the token (run
+`./scripts/Set-SplunkDevSecrets.ps1`). Lines starting with `[Splunk logging]` are the sink's own errors, at most one
+a minute. Search with a time range that covers the run: `index=txnwatch` over "Last 15 minutes".
+
+### Free space on the disk doesn't come back
+
+Docker Desktop keeps its data in one virtual disk (`docker_data.vhdx`) that grows but never shrinks by itself.
+Deleting Splunk's volumes frees space inside it, not on your drive. Compacting it means stopping Docker Desktop (every
+container on the machine) and running `wsl --shutdown`, then `diskpart` (`select vdisk file=<path to
+docker_data.vhdx>`, `attach vdisk readonly`, `compact vdisk`, `detach vdisk`).
 
 ## License
 

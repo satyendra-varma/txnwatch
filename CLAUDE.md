@@ -52,6 +52,10 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Git's "LF will be replaced by CRLF" warnings are expected (core.autocrlf=true; files are LF in the index and in the working tree). Don't change line endings.
 
+\- Don't leave the generator stream running with Splunk up: the licence allows 500 MB/day (a day of the stream at Debug is about 350 MB), and repeated licence warnings block search. Stop the stream with Ctrl+C as soon as a check is done.
+
+\- Splunk is opt-in (compose profile `splunk`): web UI 127.0.0.1:8000, HEC 8088, splunkd REST 8089. The admin password and the HEC token come from .env.
+
 
 
 \## Commands
@@ -70,11 +74,18 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Kafka UI's REST API for scripted checks (cluster name `txnwatch-local`): `http://127.0.0.1:8081/api/clusters/txnwatch-local/consumer-groups/aml-monitor` (state, lag); DLQ records with headers: `http://127.0.0.1:8081/api/clusters/txnwatch-local/topics/transactions.dlq/messages/v2?mode=EARLIEST&limit=50`.
 
+\- Splunk: `docker compose --profile splunk up -d` (a first start on new volumes takes up to 15 min; `docker compose --profile splunk ps -a` until `splunk` is healthy and `splunk-init` Exited (0)). The HEC token into user-secrets, once per machine: `./scripts/Set-SplunkDevSecrets.ps1`.
+
+\- Splunk end-to-end tests (compose Splunk running): `$env:TXNWATCH_SPLUNK_E2E = '1'; dotnet test --project tests/TxnWatch.IntegrationTests; Remove-Item Env:TXNWATCH_SPLUNK_E2E`. Without the variable they report themselves skipped.
+
+\- Splunk REST search from a script, the password staying inside the container (Git Bash): `MSYS_NO_PATHCONV=1 docker exec -i txnwatch-splunk bash -c 'printf "user = \"admin:%s\"\n" "$SPLUNK_PASSWORD" | curl -s -K - --cacert /opt/txnwatch-certs/txnwatch-dev-ca.pem https://localhost:8089/services/search/jobs/export --data-urlencode "search=search index=txnwatch | stats count by service" -d output_mode=csv -d earliest_time=-24h'`. Today's licence use: the same with `search index=_internal source=*license_usage.log type=Usage | stats sum(b) by idx` and `earliest_time=@d` (Splunk's day is UTC).
+
+\- Splunk's config and logs need the splunk user: `docker exec -u splunk txnwatch-splunk /opt/splunk/bin/splunk btool <conf> list --debug`; splunkd's log is /opt/splunk/var/log/splunk/splunkd.log.
+
 
 
 \## Status (2026-12-05)
 
-\- M1 and M2 are merged to main (PR #2). Next is M3 (BUILD\_NOTES, "Not built yet"): plan it into docs/plans/M3-plan.md first, then build on a new branch from main.
+\- M1 and M2 are merged to main (PR #2). M3 (Splunk and one TraceId end to end) is built on branch `m3-splunk`, not pushed: commits 0–8 done; commit 9 (agent C's review and the queued fixes: SplunkSinkSettings.Check, Splunk's stop\_grace\_period, a request timeout on the HEC sink, the index bucket sizes) is next. Plan and handover: docs/plans/M3-plan.md, docs/plans/M3-progress.md.
 
-\- The local stack keeps every earlier run, so the report covers all of it (1,461 messages at the end of M2). The DLQ has 18 records for 10 distinct messages: the 2-monitor Classic demo's group `aml-monitor-classic` dead-lettered them again, and 2 early dev-time broken messages without an `x-demo-scenario` header show up in the report as normal traffic "sent but not stored". For a clean slate, see "Start over" in the README.
-
+\- The local stack keeps every earlier run, so the report covers all of it: 19,522 messages in `transactions` at the end of M3's runs, 19,508 rows in PostgreSQL (17,907 with a trace\_id), 221 alerts. The DLQ has 22 records for 14 distinct messages: M2's 18 (the 2-monitor Classic demo's group `aml-monitor-classic` dead-lettered 10 messages again) plus M3's `demo broken`. 2 early dev-time broken messages without an `x-demo-scenario` header show up in the report as normal traffic "sent but not stored". Splunk's index `txnwatch` holds everything since M3 commit 3. For a clean slate, see "Start over" in the README.
