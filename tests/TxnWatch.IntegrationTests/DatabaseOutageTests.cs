@@ -263,12 +263,12 @@ public sealed class DatabaseOutageTests(InfrastructureFixture infrastructure)
         await stays.StopAsync(ct);
 
         // What the remaining monitor went through, for the test output: which of the two pause paths ran is a race.
-        foreach (var e in stays.Logs.Events(AssignedEvent, RevokedEvent, OutageStartedEvent, OutageEndedEvent, HeldDroppedEvent, StrayRewoundEvent, PausedNewlyAssignedEvent))
+        foreach (var e in stays.Logs.Events(AssignedEvent, RevokedEvent, OutagePausedEvent, OutageResumedEvent, HeldDroppedEvent, StrayRewoundEvent, PausedNewlyAssignedEvent))
         {
             TestContext.Current.TestOutputHelper?.WriteLine($"{e.Id}: {e.Text}");
         }
 
-        Assert.NotEmpty(stays.Logs.Events(OutageEndedEvent));
+        Assert.NotEmpty(stays.Logs.Events(OutageResumedEvent));
         var state = await DbState.ReadAsync(run, ct);
         Assert.Equal(total, state.TransactionIds.Count);
         Assert.Equal(total, state.TransactionIds.Distinct().Count());
@@ -294,8 +294,8 @@ public sealed class DatabaseOutageTests(InfrastructureFixture infrastructure)
     // MonitorLog event ids.
     private const int AssignedEvent = 3210;
     private const int RevokedEvent = 3211;
-    private const int OutageStartedEvent = 3500;
-    private const int OutageEndedEvent = 3502;
+    private const int OutagePausedEvent = 3500;
+    private const int OutageResumedEvent = 3502;
     private const int HeldDroppedEvent = 3503;
     private const int StrayRewoundEvent = 3504;
     private const int PausedNewlyAssignedEvent = 3505;

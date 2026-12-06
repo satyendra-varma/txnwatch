@@ -50,7 +50,7 @@ internal static partial class GeneratorLog
 
     [LoggerMessage(EventId = 2000, Level = LogLevel.Debug,
         Message = "Delivered {TransactionId} for {AccountId} to partition {Partition} at offset {Offset} ({Scenario})")]
-    public static partial void Delivered(this ILogger logger, string accountId, Guid transactionId, int partition, long offset, string scenario);
+    public static partial void TransactionProduced(this ILogger logger, string accountId, Guid transactionId, int partition, long offset, string scenario);
 
     [LoggerMessage(EventId = 2001, Level = LogLevel.Error,
         Message = "Delivery failed for {TransactionId} on {AccountId}: {ErrorCode} {Reason} (persistence: {PersistenceStatus})")]

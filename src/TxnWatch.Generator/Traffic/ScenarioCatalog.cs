@@ -7,7 +7,11 @@ internal sealed record ScenarioDefinition(
     string Name,
     string Shape,
     string Expectation,
-    Func<AmlScenarioBuilder, string, ScenarioBatch> Build);
+    Func<AmlScenarioBuilder, string, ScenarioBatch> Build)
+{
+    /// <summary>A trigger scenario raises its alert on its last transaction; a near miss raises none.</summary>
+    public bool FiresAlert => !Name.EndsWith("-near-miss", StringComparison.Ordinal);
+}
 
 /// <summary>
 /// The one list of scenarios: the demo command, the injection rates and the x-demo-scenario header

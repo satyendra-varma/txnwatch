@@ -257,7 +257,7 @@ internal sealed class MonitorWorker(
         outage = new Outage(message, attempt, now, paused) { Retries = 1, NextRetryAt = now + delay };
         stats.SetPaused(true);
         var pausedText = Format(paused);
-        logger.OutageStarted(error ?? "unknown error", pausedText, message.Partition.Value, message.Offset.Value, delay);
+        logger.OutagePaused(error ?? "unknown error", pausedText, message.Partition.Value, message.Offset.Value, delay);
     }
 
     private void RetryHeld(IConsumer<byte[], byte[]> consumer, Outage current, CancellationToken cancellationToken)
@@ -281,7 +281,7 @@ internal sealed class MonitorWorker(
         stats.SetPaused(false);
         var pausedFor = time.GetUtcNow() - current.StartedAt;
         var resumedText = Format(resumed);
-        logger.OutageEnded(current.Held.Partition.Value, current.Held.Offset.Value, pausedFor, resumedText);
+        logger.OutageResumed(current.Held.Partition.Value, current.Held.Offset.Value, pausedFor, resumedText);
     }
 
     /// <summary>Attempts the message until it is settled, or the environment fails (outage, with the attempt reached).</summary>

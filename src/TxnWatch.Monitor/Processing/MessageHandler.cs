@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Confluent.Kafka;
 using Microsoft.Extensions.Logging;
@@ -7,6 +9,7 @@ using TxnWatch.Contracts;
 using TxnWatch.Kafka;
 using TxnWatch.Monitor.Configuration;
 using TxnWatch.Monitor.Consumer;
+using TxnWatch.Observability;
 
 namespace TxnWatch.Monitor.Processing;
 
@@ -37,6 +40,8 @@ internal readonly record struct HandleResult(HandleStatus Status, string? Error 
 /// <summary>
 /// One message, one attempt: parse, process, or dead-letter, and say what the consumer should do next.
 /// Knows nothing about offsets, pausing or partitions; that is the consume loop's job.
+/// Each attempt is a "process transactions" span (kind Consumer) whose parent is the producer's span from the
+/// traceparent header, so its logs carry the generator's TraceId. Retries are sibling spans in the same trace.
 /// </summary>
 internal sealed class MessageHandler(
     TransactionProcessor processor,
@@ -47,6 +52,7 @@ internal sealed class MessageHandler(
 {
     private readonly int maxAttempts = options.Value.MaxProcessingAttempts;
     private readonly string deadLetterTopic = options.Value.DeadLetterTopic;
+    private readonly string groupId = options.Value.GroupId;
 
     /// <param name="attempt">1-based; the consume loop counts attempts for this delivery of the message.</param>
     /// <exception cref="OperationCanceledException">Shutdown's grace period ran out: the message is not settled.</exception>
@@ -54,12 +60,21 @@ internal sealed class MessageHandler(
     {
         ArgumentNullException.ThrowIfNull(message);
 
+        var hasParent = TraceContext.TryExtract(message.Message.Headers, out var parent);
+        using var activity = StartProcessActivity(message, parent);
+
         var parsed = MessageParser.Parse(message.Message.Key, message.Message.Value);
         var transaction = (parsed as ParsedMessage)?.Transaction;
-        TraceParent.TryGetTraceId(message.Message.Headers.GetLastString(MessageHeaders.TraceParent), out var traceId);
 
         using var scope = logger.BeginScope(MessageLogScope.Create(
-            message.Partition.Value, message.Offset.Value, transaction?.AccountId ?? KeyText(message.Message.Key), transaction?.TransactionId, traceId));
+            message.Partition.Value, message.Offset.Value, transaction?.AccountId ?? KeyText(message.Message.Key), transaction?.TransactionId,
+            activity?.TraceId.ToHexString()));
+
+        if (!hasParent)
+        {
+            // A new root trace instead: its TraceId is still logged (and stored), it just starts here.
+            logger.TraceContextMissing();
+        }
 
         if (parsed is RejectedMessage rejected)
         {
@@ -83,6 +98,7 @@ internal sealed class MessageHandler(
 #pragma warning restore CA1031
         {
             var error = ExceptionText.Describe(ex);
+            activity?.SetStatus(ActivityStatusCode.Error, error);
             if (FailureClassifier.Classify(ex) == FailureKind.Outage)
             {
                 return new HandleResult(HandleStatus.Outage, error);
@@ -102,12 +118,14 @@ internal sealed class MessageHandler(
         {
             case ProcessOutcome.Processed:
                 stats.RecordProcessed(result.Alerts.Count);
+
+                // Processed first, alerts last: a transaction's journey in Splunk ends with its AlertRaised lines.
+                logger.TransactionProcessed(result.Alerts.Count);
                 foreach (var alert in result.Alerts)
                 {
                     logger.AlertRaised(alert.RuleId, alert.Reason);
                 }
 
-                logger.Processed(result.Alerts.Count);
                 return new HandleResult(HandleStatus.Processed);
 
             case ProcessOutcome.AlreadyProcessed:
@@ -132,12 +150,32 @@ internal sealed class MessageHandler(
         catch (KafkaException ex)
         {
             // Not acknowledged: the message must not be skipped. Treat it like a database outage.
-            return new HandleResult(HandleStatus.Outage, $"Dead-letter publish to {deadLetterTopic} failed: {ex.Error.Code} {ex.Error.Reason}");
+            var error = $"Dead-letter publish to {deadLetterTopic} failed: {ex.Error.Code} {ex.Error.Reason}";
+            Activity.Current?.SetStatus(ActivityStatusCode.Error, error);
+            return new HandleResult(HandleStatus.Outage, error);
         }
 
         stats.RecordDeadLettered();
+        Activity.Current?.SetStatus(ActivityStatusCode.Error, letter.Reason);
         logger.DeadLettered(letter.Reason, letter.Attempts, written.Topic, written.Partition.Value, written.Offset.Value, ExceptionText.OneLine(letter.ErrorMessage));
         return new HandleResult(HandleStatus.DeadLettered);
+    }
+
+    /// <summary>
+    /// The span for this attempt. Activity.Current is cleared first: with no valid parent, StartActivity would
+    /// otherwise adopt whatever is current, and a message without a traceparent must start its own trace.
+    /// HandleAsync is async, so clearing it doesn't reach the consume loop.
+    /// </summary>
+    private Activity? StartProcessActivity(ConsumeResult<byte[], byte[]> message, ActivityContext parent)
+    {
+        Activity.Current = null;
+        var activity = TxnWatchTracing.Source.StartActivity($"process {message.Topic}", ActivityKind.Consumer, parent);
+        activity?.SetTag(MessagingTags.System, MessagingTags.SystemKafka);
+        activity?.SetTag(MessagingTags.DestinationName, message.Topic);
+        activity?.SetTag(MessagingTags.Partition, message.Partition.Value.ToString(CultureInfo.InvariantCulture));
+        activity?.SetTag(MessagingTags.Offset, message.Offset.Value);
+        activity?.SetTag(MessagingTags.ConsumerGroup, groupId);
+        return activity;
     }
 
     private static string? KeyText(byte[]? key) => key is null ? null : Encoding.UTF8.GetString(key);

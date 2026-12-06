@@ -11,6 +11,7 @@ using TxnWatch.Monitor.Configuration;
 using TxnWatch.Monitor.Consumer;
 using TxnWatch.Monitor.Persistence;
 using TxnWatch.Monitor.Processing;
+using TxnWatch.Observability;
 
 namespace TxnWatch.Monitor;
 
@@ -45,6 +46,9 @@ internal static class MonitorServiceCollectionExtensions
     /// <summary>Everything the monitor needs except the hosted services: options, rules, processing, DLQ, stats.</summary>
     public static IServiceCollection AddMonitor(this IServiceCollection services, IConfiguration configuration)
     {
+        // Without a listener StartActivity returns null: no TraceId in the logs or the database.
+        TxnWatchTracing.EnsureListening();
+
         services.AddMonitorPersistence(configuration);
 
         services.AddOptions<MonitorOptions>()

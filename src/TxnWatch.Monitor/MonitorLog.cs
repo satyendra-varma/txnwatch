@@ -8,8 +8,10 @@ namespace TxnWatch.Monitor;
 /// when a level is off, and named properties that stay structured fields for any sink.
 /// EventIds: 31xx database, 32xx consumer and rebalancing, 33xx processing, 34xx dead letters,
 /// 35xx outage, 36xx stats and shutdown, 39xx Kafka client.
-/// Per-message events run inside a scope carrying Partition, Offset, AccountId, TransactionId and TraceId
-/// (see MessageLogScope), so their own parameters avoid those names.
+/// Per-message events run inside a scope carrying Partition, Offset, AccountId and TransactionId (see
+/// MessageLogScope), so their own parameters avoid those names. Their TraceId and SpanId come from the
+/// "process transactions" activity (Activity.Current), not from a property.
+/// EventName = the method name. The EventIds are the stable contract: a rename keeps the id.
 /// </summary>
 internal static partial class MonitorLog
 {
@@ -77,7 +79,7 @@ internal static partial class MonitorLog
     // 33xx processing (inside the message scope)
 
     [LoggerMessage(EventId = 3300, Level = LogLevel.Debug, Message = "Processed: {AlertCount} alerts")]
-    public static partial void Processed(this ILogger logger, int alertCount);
+    public static partial void TransactionProcessed(this ILogger logger, int alertCount);
 
     [LoggerMessage(EventId = 3301, Level = LogLevel.Information, Message = "ALERT {RuleId}: {Reason}")]
     public static partial void AlertRaised(this ILogger logger, string ruleId, string reason);
@@ -93,6 +95,10 @@ internal static partial class MonitorLog
         Message = "Processing failed (attempt {Attempt} of {MaxAttempts}): {Error}. Retrying")]
     public static partial void ProcessingFailed(this ILogger logger, int attempt, int maxAttempts, string error);
 
+    [LoggerMessage(EventId = 3305, Level = LogLevel.Debug,
+        Message = "No valid traceparent header: this message starts a new trace")]
+    public static partial void TraceContextMissing(this ILogger logger);
+
     // 34xx dead letters (inside the message scope)
 
     [LoggerMessage(EventId = 3400, Level = LogLevel.Warning,
@@ -104,7 +110,7 @@ internal static partial class MonitorLog
 
     [LoggerMessage(EventId = 3500, Level = LogLevel.Error,
         Message = "OUTAGE: {Error}. Paused [{Paused}] and holding p{HeldPartition}@{HeldOffset}; retrying it in {Delay}. Nothing is committed or dead-lettered meanwhile")]
-    public static partial void OutageStarted(this ILogger logger, string error, string paused, int heldPartition, long heldOffset, TimeSpan delay);
+    public static partial void OutagePaused(this ILogger logger, string error, string paused, int heldPartition, long heldOffset, TimeSpan delay);
 
     [LoggerMessage(EventId = 3501, Level = LogLevel.Warning,
         Message = "Still paused (retry {Retry} failed): {Error}. Next retry in {Delay}")]
@@ -112,7 +118,7 @@ internal static partial class MonitorLog
 
     [LoggerMessage(EventId = 3502, Level = LogLevel.Information,
         Message = "Outage over: p{HeldPartition}@{HeldOffset} processed after {PausedFor}. Resumed [{Resumed}]")]
-    public static partial void OutageEnded(this ILogger logger, int heldPartition, long heldOffset, TimeSpan pausedFor, string resumed);
+    public static partial void OutageResumed(this ILogger logger, int heldPartition, long heldOffset, TimeSpan pausedFor, string resumed);
 
     [LoggerMessage(EventId = 3503, Level = LogLevel.Information,
         Message = "The held message p{HeldPartition}@{HeldOffset} is on a partition this monitor no longer owns: dropped it (the new owner reprocesses it from the committed offset). Resumed [{Resumed}] after {PausedFor}")]

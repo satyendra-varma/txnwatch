@@ -38,7 +38,9 @@ public sealed class HecEventFormatter : ITextFormatter
     private readonly string environment;
     private readonly string index;
     private readonly string sourceType;
-    private readonly MessageTemplateTextFormatter messageFormatter = new("{Message:lj}", CultureInfo.InvariantCulture);
+    // :l, not :lj. :j would render every non-string scalar as JSON, so a Guid would show up quoted in the text
+    // ("Delivered \"01a2...\" for ..."). The structured values are in the event's own fields anyway.
+    private readonly MessageTemplateTextFormatter messageFormatter = new("{Message:l}", CultureInfo.InvariantCulture);
     private readonly JsonValueFormatter valueFormatter = new(typeTagName: null);
 
     public HecEventFormatter(string host, string service, string environment, string index, string sourceType)

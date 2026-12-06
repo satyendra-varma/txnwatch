@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Confluent.Kafka;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -6,12 +7,15 @@ using TxnWatch.Contracts;
 using TxnWatch.Domain;
 using TxnWatch.Generator.Configuration;
 using TxnWatch.Kafka;
+using TxnWatch.Observability;
 
 namespace TxnWatch.Generator.Kafka;
 
 /// <summary>
 /// The only place that talks to Kafka. One long-lived producer per process (it is thread-safe and
 /// owns connections and buffers). Counts every outcome so shutdown can prove nothing was dropped.
+/// Each transaction gets its own trace: a "publish transactions" activity (kind Producer) whose context travels in
+/// the traceparent header, so the monitor's logs and rows carry the same TraceId.
 /// </summary>
 internal sealed class TransactionProducer : IDisposable
 {
@@ -19,7 +23,6 @@ internal sealed class TransactionProducer : IDisposable
     private readonly Lazy<IProducer<string, byte[]>> rawProducer;
     private readonly ILogger<TransactionProducer> logger;
     private readonly IHostApplicationLifetime lifetime;
-    private readonly Action<DeliveryReport<string, TransactionEvent>> onDelivery;
     private long produced;
     private long delivered;
     private long failed;
@@ -30,7 +33,6 @@ internal sealed class TransactionProducer : IDisposable
         this.logger = logger;
         this.lifetime = lifetime;
         Topic = options.Value.Topic;
-        onDelivery = OnDelivery;
 
         producer = new ProducerBuilder<string, TransactionEvent>(KafkaProducerSettings.Create(options.Value.BootstrapServers, "txnwatch-generator"))
             .SetValueSerializer(new TransactionEventSerializer())
@@ -58,52 +60,78 @@ internal sealed class TransactionProducer : IDisposable
     /// Hands one transaction to the client without waiting for the broker: the outcome arrives in the
     /// delivery handler. Waits only if the client's local buffer is full (backpressure).
     /// </summary>
+    /// <remarks>
+    /// The activity starts here and ends in the delivery handler, when the broker acknowledges: the span is
+    /// produce → ack, what OpenTelemetry calls a producer span. This method is async, so the Activity.Current it
+    /// sets is undone for the caller when it returns: the stream loop never runs inside a transaction's trace.
+    /// </remarks>
     public async ValueTask EnqueueAsync(Transaction transaction, string scenario, CancellationToken cancellationToken)
     {
-        var message = CreateMessage(transaction, scenario);
+        var activity = StartPublishActivity();
+        var message = CreateMessage(transaction, scenario, activity);
+        var handedOver = false;
 
-        while (true)
+        try
         {
-            try
+            while (true)
             {
-                producer.Produce(Topic, message, onDelivery);
-                Interlocked.Increment(ref produced);
-                return;
+                try
+                {
+                    // One delivery handler per message: it carries this transaction's activity to librdkafka's thread.
+                    producer.Produce(Topic, message, report => OnDelivery(report, activity));
+                    handedOver = true;
+                    Interlocked.Increment(ref produced);
+                    return;
+                }
+                catch (ProduceException<string, TransactionEvent> ex) when (ex.Error.Code == ErrorCode.Local_QueueFull)
+                {
+                    logger.LocalQueueFull();
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
+                }
+                catch (ProduceException<string, TransactionEvent> ex)
+                {
+                    Interlocked.Increment(ref failed);
+                    activity?.SetStatus(ActivityStatusCode.Error, ex.Error.Reason);
+                    logger.ProduceFailed(transaction.AccountId, transaction.TransactionId, ex.Error.Code, ex.Error.Reason);
+                    return;
+                }
+                catch (KafkaException ex)
+                {
+                    Interlocked.Increment(ref failed);
+                    activity?.SetStatus(ActivityStatusCode.Error, ex.Error.Reason);
+                    logger.ProduceFailed(transaction.AccountId, transaction.TransactionId, ex.Error.Code, ex.Error.Reason);
+                    return;
+                }
             }
-            catch (ProduceException<string, TransactionEvent> ex) when (ex.Error.Code == ErrorCode.Local_QueueFull)
+        }
+        finally
+        {
+            // Not handed to the client (failed, or cancelled while the queue was full): no delivery handler will end it.
+            if (!handedOver)
             {
-                logger.LocalQueueFull();
-                await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken);
-            }
-            catch (ProduceException<string, TransactionEvent> ex)
-            {
-                Interlocked.Increment(ref failed);
-                logger.ProduceFailed(transaction.AccountId, transaction.TransactionId, ex.Error.Code, ex.Error.Reason);
-                return;
-            }
-            catch (KafkaException ex)
-            {
-                Interlocked.Increment(ref failed);
-                logger.ProduceFailed(transaction.AccountId, transaction.TransactionId, ex.Error.Code, ex.Error.Reason);
-                return;
+                activity?.Stop();
             }
         }
     }
 
     /// <summary>Produces and waits for the broker's acknowledgement. Used by the demo command.</summary>
-    public async Task<DeliveryResult<string, TransactionEvent>> ProduceAndConfirmAsync(Transaction transaction, string scenario)
+    /// <returns>Where the message landed, and its TraceId (null only if nobody listens to the ActivitySource).</returns>
+    public async Task<ConfirmedDelivery<TransactionEvent>> ProduceAndConfirmAsync(Transaction transaction, string scenario)
     {
+        using var activity = StartPublishActivity();
         Interlocked.Increment(ref produced);
         try
         {
-            var result = await producer.ProduceAsync(Topic, CreateMessage(transaction, scenario));
+            var result = await producer.ProduceAsync(Topic, CreateMessage(transaction, scenario, activity));
             Interlocked.Increment(ref delivered);
-            logger.Delivered(transaction.AccountId, transaction.TransactionId, result.Partition.Value, result.Offset.Value, scenario);
-            return result;
+            TagDelivered(activity, result.TopicPartitionOffset);
+            logger.TransactionProduced(transaction.AccountId, transaction.TransactionId, result.Partition.Value, result.Offset.Value, scenario);
+            return new(result, TraceIdOf(activity));
         }
         catch (ProduceException<string, TransactionEvent> ex)
         {
             Interlocked.Increment(ref failed);
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Error.Reason);
             logger.DeliveryFailed(transaction.AccountId, transaction.TransactionId, ex.Error.Code, ex.Error.Reason, ex.DeliveryResult?.Status);
             throw;
         }
@@ -113,20 +141,23 @@ internal sealed class TransactionProducer : IDisposable
     /// Produces bytes as they are (the broken-message demos) with the same key and headers as a real transaction,
     /// and waits for the broker's acknowledgement.
     /// </summary>
-    public async Task<DeliveryResult<string, byte[]>> ProduceRawAndConfirmAsync(string accountId, Guid transactionId, byte[] body, string scenario)
+    public async Task<ConfirmedDelivery<byte[]>> ProduceRawAndConfirmAsync(string accountId, Guid transactionId, byte[] body, string scenario)
     {
+        using var activity = StartPublishActivity();
         Interlocked.Increment(ref produced);
         try
         {
-            var message = new Message<string, byte[]> { Key = accountId, Value = body, Headers = CreateHeaders(scenario) };
+            var message = new Message<string, byte[]> { Key = accountId, Value = body, Headers = CreateHeaders(scenario, activity) };
             var result = await rawProducer.Value.ProduceAsync(Topic, message);
             Interlocked.Increment(ref delivered);
-            logger.Delivered(accountId, transactionId, result.Partition.Value, result.Offset.Value, scenario);
-            return result;
+            TagDelivered(activity, result.TopicPartitionOffset);
+            logger.TransactionProduced(accountId, transactionId, result.Partition.Value, result.Offset.Value, scenario);
+            return new(result, TraceIdOf(activity));
         }
         catch (ProduceException<string, byte[]> ex)
         {
             Interlocked.Increment(ref failed);
+            activity?.SetStatus(ActivityStatusCode.Error, ex.Error.Reason);
             logger.DeliveryFailed(accountId, transactionId, ex.Error.Code, ex.Error.Reason, ex.DeliveryResult?.Status);
             throw;
         }
@@ -147,35 +178,75 @@ internal sealed class TransactionProducer : IDisposable
         producer.Dispose();
     }
 
-    private static Message<string, TransactionEvent> CreateMessage(Transaction transaction, string scenario) => new()
+    /// <summary>
+    /// A new root trace per transaction: it has no upstream caller. Activity.Current is cleared first because
+    /// StartActivity would otherwise make the new activity a child of whatever is current. The callers are async
+    /// methods, so the change doesn't reach their callers.
+    /// </summary>
+    private Activity? StartPublishActivity()
+    {
+        Activity.Current = null;
+        var activity = TxnWatchTracing.Source.StartActivity($"publish {Topic}", ActivityKind.Producer);
+        activity?.SetTag(MessagingTags.System, MessagingTags.SystemKafka);
+        activity?.SetTag(MessagingTags.DestinationName, Topic);
+        return activity;
+    }
+
+    private static void TagDelivered(Activity? activity, TopicPartitionOffset where)
+    {
+        activity?.SetTag(MessagingTags.Partition, where.Partition.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        activity?.SetTag(MessagingTags.Offset, where.Offset.Value);
+    }
+
+    private static string? TraceIdOf(Activity? activity) => activity?.TraceId.ToHexString();
+
+    private static Message<string, TransactionEvent> CreateMessage(Transaction transaction, string scenario, Activity? activity) => new()
     {
         // The key decides the partition: one account, one partition, in order.
         Key = transaction.AccountId,
         Value = TransactionEventMapper.ToEvent(transaction),
-        Headers = CreateHeaders(scenario),
+        Headers = CreateHeaders(scenario, activity),
 
         // Timestamp left unset: Kafka stamps CreateTime (publish time). Event time travels in occurredAt.
     };
 
-    private static Headers CreateHeaders(string scenario) => new Headers()
-        .AddString(MessageHeaders.TraceParent, TraceParent.NewRoot())
-        .AddString(MessageHeaders.DemoScenario, scenario);
-
-    // Runs on the client's background poll thread.
-    private void OnDelivery(DeliveryReport<string, TransactionEvent> report)
+    private static Headers CreateHeaders(string scenario, Activity? activity)
     {
-        var value = report.Message.Value;
-        var scenario = report.Message.Headers.GetLastString(MessageHeaders.DemoScenario) ?? ScenarioNames.None;
+        var headers = new Headers();
+        TraceContext.Inject(activity, headers); // traceparent first, as in M1
+        return headers.AddString(MessageHeaders.DemoScenario, scenario);
+    }
 
-        if (report.Error.IsError)
+    /// <summary>
+    /// Runs on the client's background poll thread, where Activity.Current is empty. It makes the transaction's
+    /// activity current so this log line carries its TraceId, then ends the span at the broker's acknowledgement.
+    /// </summary>
+    private void OnDelivery(DeliveryReport<string, TransactionEvent> report, Activity? activity)
+    {
+        var previous = Activity.Current;
+        Activity.Current = activity;
+        try
         {
-            Interlocked.Increment(ref failed);
-            logger.DeliveryFailed(report.Message.Key, value.TransactionId, report.Error.Code, report.Error.Reason, report.Status);
+            var value = report.Message.Value;
+            var scenario = report.Message.Headers.GetLastString(MessageHeaders.DemoScenario) ?? ScenarioNames.None;
+
+            if (report.Error.IsError)
+            {
+                Interlocked.Increment(ref failed);
+                activity?.SetStatus(ActivityStatusCode.Error, report.Error.Reason);
+                logger.DeliveryFailed(report.Message.Key, value.TransactionId, report.Error.Code, report.Error.Reason, report.Status);
+            }
+            else
+            {
+                Interlocked.Increment(ref delivered);
+                TagDelivered(activity, report.TopicPartitionOffset);
+                logger.TransactionProduced(report.Message.Key, value.TransactionId, report.Partition.Value, report.Offset.Value, scenario);
+            }
         }
-        else
+        finally
         {
-            Interlocked.Increment(ref delivered);
-            logger.Delivered(report.Message.Key, value.TransactionId, report.Partition.Value, report.Offset.Value, scenario);
+            activity?.Stop();
+            Activity.Current = previous;
         }
     }
 
