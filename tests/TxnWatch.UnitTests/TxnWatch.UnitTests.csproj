@@ -9,6 +9,7 @@
     <ProjectReference Include="..\..\src\TxnWatch.Generator\TxnWatch.Generator.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Monitor\TxnWatch.Monitor.csproj" />
+    <ProjectReference Include="..\..\src\TxnWatch.Observability\TxnWatch.Observability.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -17,5 +18,6 @@
 
   <ItemGroup>
     <Content Include="Contracts\golden\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Observability\golden\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>
