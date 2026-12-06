@@ -1,5 +1,7 @@
 # Local infrastructure for TxnWatch: one KRaft Kafka node, topics provisioned by an init container,
 # Kafka UI, and PostgreSQL for the monitor's transactions and alerts.
+# Splunk (M3) is opt-in, under the "splunk" profile: `docker compose --profile splunk up -d`. Plain
+# `docker compose up -d` stays the fast Kafka + PostgreSQL stack.
 # The generator and the monitor run on the host (dotnet run) and connect to 127.0.0.1:9092 and, for the monitor,
 # 127.0.0.1:${POSTGRES_PORT} (5435 in .env.example, which the monitor's dev connection string uses).
 # Every published port is bound to 127.0.0.1 only: plaintext Kafka and an unauthenticated UI must not be
@@ -11,6 +13,9 @@ x-kafka-image: &kafka-image apache/kafka:4.4.0
 # Latest 18.x, not 19.0: 19 went GA on 2026-11-19; 18 is mature and better tested with Npgsql 10.
 # The integration tests read both tags from these anchors, so they can't drift from local dev.
 x-postgres-image: &postgres-image postgres:18.7-alpine3.24
+# Splunk Enterprise 10.6.2 (the "latest" digest on 2026-11-19). The certs and init one-shots reuse it: one download.
+# The integration tests don't use it: there is no Splunk in CI.
+x-splunk-image: &splunk-image splunk/splunk:10.6.2
 
 services:
   kafka:
@@ -131,6 +136,92 @@ services:
       start_period: 10s
       start_interval: 1s
 
+  # --- Splunk (profile "splunk") ------------------------------------------------------------------------------
+  # Three services, the kafka-init pattern: certs (one-shot) → splunk → splunk-init (one-shot). Every setting is
+  # explained in BUILD_NOTES.md (Splunk).
+
+  splunk-certs:
+    # Creates the private dev CA and Splunk's server certificate in docker/splunk/certs/ (git-ignored), only if
+    # missing. Uses the OpenSSL bundled with Splunk.
+    image: *splunk-image
+    profiles: [splunk]
+    container_name: txnwatch-splunk-certs
+    entrypoint: ["/bin/bash", "/scripts/make-dev-certs.sh"]
+    # One-shot: the image's own healthcheck (is splunkd up?) means nothing here.
+    healthcheck:
+      disable: true
+    volumes:
+      - ./docker/splunk/make-dev-certs.sh:/scripts/make-dev-certs.sh:ro
+      - ./docker/splunk/certs:/certs
+    restart: "no"
+
+  splunk:
+    image: *splunk-image
+    profiles: [splunk]
+    container_name: txnwatch-splunk
+    # Matches the certificate's DNS:splunk, so splunk-init can verify TLS by name inside the compose network.
+    hostname: splunk
+    depends_on:
+      splunk-certs:
+        condition: service_completed_successfully
+    ports:
+      # Loopback only, like everything else. Web UI (HTTP), HEC (TLS, dev cert), splunkd REST (TLS, dev cert).
+      - "127.0.0.1:${SPLUNK_WEB_PORT:-8000}:8000"
+      - "127.0.0.1:${SPLUNK_HEC_PORT:-8088}:8088"
+      - "127.0.0.1:${SPLUNK_MGMT_PORT:-8089}:8089"
+    environment:
+      # Starting Splunk means accepting its licence and the Splunk General Terms. .env.example leaves both lines
+      # commented out: you uncomment them in your own .env after reading the terms. Unset, the image refuses to start.
+      SPLUNK_START_ARGS: ${SPLUNK_START_ARGS:-}
+      SPLUNK_GENERAL_TERMS: ${SPLUNK_GENERAL_TERMS:-}
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-}
+      # No SPLUNK_HEC_TOKEN here on purpose: splunk-init provisions a token limited to the txnwatch index.
+    volumes:
+      - splunk-etc:/opt/splunk/etc
+      - splunk-var:/opt/splunk/var
+      # Config as code: the app comes from the repo, and a wipe recreates it from there. Read-write, not :ro (a
+      # deviation from the plan): splunk-ansible chowns everything under /opt/splunk at every start, retrying for
+      # minutes on a read-only mount. What Splunk or the UI writes back (local/, metadata/local.meta) is git-ignored.
+      - ./docker/splunk/apps/txnwatch:/opt/splunk/etc/apps/txnwatch
+      - ./docker/splunk/default.yml:/tmp/defaults/default.yml:ro
+      # Outside /opt/splunk, so the certificates can stay read-only.
+      - ./docker/splunk/certs:/opt/txnwatch-certs:ro
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+    healthcheck:
+      # The image's own check (splunkd answers on 8089 once provisioning finished). The first start on a new
+      # volume took 10.5 minutes on the build machine (6 of them in "Start Splunk via CLI"), so the start period is
+      # 15 minutes, not the image's 3; start_interval reports healthy within 5 s once it's ready.
+      test: ["CMD", "/sbin/checkstate.sh"]
+      interval: 30s
+      timeout: 30s
+      retries: 5
+      start_period: 15m
+      start_interval: 5s
+
+  splunk-init:
+    # Provisions the HEC token over REST once Splunk is healthy (TLS verified with the dev CA).
+    image: *splunk-image
+    profiles: [splunk]
+    container_name: txnwatch-splunk-init
+    depends_on:
+      splunk:
+        condition: service_healthy
+    entrypoint: ["/bin/bash", "/scripts/splunk-init.sh"]
+    healthcheck:
+      disable: true
+    environment:
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-}
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN:-}
+    volumes:
+      - ./docker/splunk/splunk-init.sh:/scripts/splunk-init.sh:ro
+      - ./docker/splunk/certs:/certs:ro
+    restart: "no"
+
 volumes:
   kafka-data:
   postgres-data:
+  splunk-etc:
+  splunk-var:

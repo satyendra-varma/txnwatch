@@ -7,3 +7,7 @@
 
 # Golden files are compared byte-for-byte by the contract test; keep them identical on every OS.
 **/golden/*.json text eol=lf
+
+# Splunk config and scripts run inside a Linux container. With CRLF, a .conf value would end in \r
+# (`index = txnwatch\r`) and silently not match.
+docker/splunk/** text eol=lf

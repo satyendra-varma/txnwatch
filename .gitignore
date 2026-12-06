@@ -19,3 +19,9 @@ Thumbs.db
 
 # Local docker compose overrides (see .env.example)
 .env
+
+# Splunk's dev CA and server certificate (make-dev-certs.sh creates them; private keys never go in git)
+docker/splunk/certs/
+# What Splunk or its web UI writes back into the (read-write) app mount; the app's real config is default/.
+docker/splunk/apps/txnwatch/local/
+docker/splunk/apps/txnwatch/metadata/local.meta
