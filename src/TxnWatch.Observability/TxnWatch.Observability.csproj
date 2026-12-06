@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Logging and tracing that both apps share: the ActivitySource, the Splunk HEC sink wiring, the HEC event
+       schema, account-id masking and the rate-limited SelfLog. No TxnWatch project references: it knows nothing
+       about Kafka, transactions or rules, only about log events. -->
+  <PropertyGroup>
+    <RootNamespace>TxnWatch.Observability</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Serilog" />
+    <PackageReference Include="Serilog.Sinks.Splunk" />
+    <!-- Binding the "Splunk" section without ever throwing, and the two source-generated "Splunk logging on/off" lines. -->
+    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TxnWatch.UnitTests" />
+    <InternalsVisibleTo Include="TxnWatch.IntegrationTests" />
+  </ItemGroup>
+</Project>

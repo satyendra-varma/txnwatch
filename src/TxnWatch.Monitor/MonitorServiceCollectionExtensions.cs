@@ -19,6 +19,9 @@ namespace TxnWatch.Monitor;
 /// </summary>
 internal static class MonitorServiceCollectionExtensions
 {
+    /// <summary>The service name in logs: Splunk's source and the indexed field <c>service</c>.</summary>
+    public const string ServiceName = "txnwatch-monitor";
+
     /// <summary>Retries inside one processing attempt: 3 retries after the first try, 0.5 s → 1 s → 2 s, with jitter.</summary>
     internal const int DatabaseRetries = 3;
 

@@ -2,12 +2,15 @@
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <RootNamespace>TxnWatch.Generator</RootNamespace>
+    <!-- Shared by both apps: one secrets file holds the Splunk HEC token in Development (scripts/Set-SplunkDevSecrets.ps1). -->
+    <UserSecretsId>txnwatch-dev</UserSecretsId>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\TxnWatch.Domain\TxnWatch.Domain.csproj" />
     <ProjectReference Include="..\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
     <ProjectReference Include="..\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
+    <ProjectReference Include="..\TxnWatch.Observability\TxnWatch.Observability.csproj" />
   </ItemGroup>
 
   <ItemGroup>

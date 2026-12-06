@@ -9,6 +9,9 @@ namespace TxnWatch.Generator;
 
 internal static class GeneratorServiceCollectionExtensions
 {
+    /// <summary>The service name in logs: Splunk's source and the indexed field <c>service</c>.</summary>
+    public const string ServiceName = "txnwatch-generator";
+
     /// <summary>Everything both modes (stream and demo) share: options, validation, clock, producer.</summary>
     public static IServiceCollection AddGeneratorCore(this IServiceCollection services, IConfiguration configuration)
     {
