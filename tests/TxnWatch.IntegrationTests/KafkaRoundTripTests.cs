@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
 using Confluent.Kafka;
@@ -92,14 +93,18 @@ public sealed partial class KafkaRoundTripTests : IAsyncLifetime
             Assert.Equal(evt.AccountId, r.Message.Key);
         });
 
-        // 4. Both headers on every message; traceparent is W3C-shaped and new per transaction.
+        // 4. Both headers on every message; traceparent is W3C, sampled (-01), and a new trace per transaction:
+        //    each "publish transactions" activity is a root, never a child of the one before.
         Assert.All(received, r =>
         {
             Assert.Matches(TraceParentPattern(), Header(r, MessageHeaders.TraceParent));
+            Assert.True(TraceContext.TryExtract(r.Message.Headers, out var context));
+            Assert.Equal(ActivityTraceFlags.Recorded, context.TraceFlags);
             var evt = TransactionEventJson.Deserialize(r.Message.Value);
             Assert.Equal(sentById[evt.TransactionId].Scenario, Header(r, MessageHeaders.DemoScenario));
         });
         Assert.Equal(received.Count, received.Select(r => Header(r, MessageHeaders.TraceParent)).Distinct().Count());
+        Assert.Equal(received.Count, received.Select(r => Header(r, MessageHeaders.TraceParent)![3..35]).Distinct().Count());
     }
 
     private static List<(Transaction Transaction, string Scenario)> BuildInterleavedTransactions()

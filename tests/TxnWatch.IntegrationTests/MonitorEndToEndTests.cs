@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Confluent.Kafka;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using TxnWatch.Contracts;
 using TxnWatch.Kafka;
@@ -78,6 +79,9 @@ public sealed class MonitorEndToEndTests(InfrastructureFixture infrastructure)
             AssertDeadLettered(sent, run, deadLetters, source);
         }
 
+        // --- One TraceId per transaction, from the generator's activity to the monitor's rows ---
+        await AssertTraceIdsAsync(run, scenarios, source, ct);
+
         // --- The report agrees ---
         var output = new StringWriter(CultureInfo.InvariantCulture);
         var reportSource = new ReportDataSource(Options.Create(monitor.Settings), monitor.Db);
@@ -121,7 +125,44 @@ public sealed class MonitorEndToEndTests(InfrastructureFixture infrastructure)
         Assert.Equal(name, Header(dead, MessageHeaders.DemoScenario));
         Assert.Equal(Header(original, MessageHeaders.TraceParent), Header(dead, MessageHeaders.TraceParent));
         Assert.NotNull(Header(dead, MessageHeaders.TraceParent));
+
+        // So the DLQ record leads back to the producer's trace (the monitor logged DeadLettered inside it).
+        Assert.True(TraceContext.TryExtract(dead.Message.Headers, out var deadTrace), $"{name}: no valid traceparent in the DLQ record.");
+        Assert.Equal(sent.Delivery.TraceId, deadTrace.TraceId.ToHexString());
         Assert.Equal(Header(original, MessageHeaders.DemoScenario), Header(dead, MessageHeaders.DemoScenario));
+    }
+
+    /// <summary>
+    /// Every stored transaction has the TraceId its message carried on the topic, and every alert has its trigger
+    /// transaction's (the last one of the scenario).
+    /// </summary>
+    private static async Task AssertTraceIdsAsync(
+        TestRun run, List<SentBatch> scenarios, List<ConsumeResult<byte[], byte[]>> source, CancellationToken ct)
+    {
+        var sent = scenarios
+            .SelectMany(s => s.Batch.Transactions.Zip(s.Deliveries, (t, d) => (t.TransactionId, d.TraceId, Where: d.Result.TopicPartitionOffset)))
+            .ToList();
+        Assert.All(sent, s => Assert.Matches("^[0-9a-f]{32}$", s.TraceId));
+        Assert.Equal(sent.Count, sent.Select(s => s.TraceId).Distinct(StringComparer.Ordinal).Count()); // a new trace per transaction
+
+        // The TraceId the producer reported is the one in the traceparent header on the topic.
+        foreach (var s in sent)
+        {
+            var record = Assert.Single(source, r => r.TopicPartitionOffset == s.Where);
+            Assert.True(TraceContext.TryExtract(record.Message.Headers, out var context));
+            Assert.Equal(s.TraceId, context.TraceId.ToHexString());
+        }
+
+        await using var db = MonitorHarness.OpenContext(run);
+        var stored = await db.Transactions.AsNoTracking().Select(t => new { t.TransactionId, t.TraceId }).ToListAsync(ct);
+        var expected = sent.ToDictionary(s => s.TransactionId, s => s.TraceId);
+        Assert.Equal(expected.Count, stored.Count);
+        Assert.All(stored, t => Assert.Equal(expected[t.TransactionId], t.TraceId));
+
+        var alerts = await db.Alerts.AsNoTracking().Select(a => new { a.TransactionId, a.TraceId }).ToListAsync(ct);
+        var triggers = scenarios.Where(s => s.ExpectedRule is not null).ToDictionary(s => s.LastTransactionId, s => s.LastTraceId);
+        Assert.Equal(triggers.Count, alerts.Count);
+        Assert.All(alerts, a => Assert.Equal(triggers[a.TransactionId], a.TraceId));
     }
 
     private static string? Header(ConsumeResult<byte[], byte[]> record, string name) => record.Message.Headers.GetLastString(name);
