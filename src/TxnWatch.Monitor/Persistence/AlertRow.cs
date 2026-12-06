@@ -31,7 +31,10 @@ internal sealed class AlertRow
 
     public string? ClosedBy { get; set; }
 
-    public static AlertRow From(Alert alert, DateTimeOffset createdAt)
+    /// <summary>The TraceId of the transaction that raised it: paste it into Splunk to see the journey. Null before M3.</summary>
+    public string? TraceId { get; init; }
+
+    public static AlertRow From(Alert alert, DateTimeOffset createdAt, string? traceId)
     {
         ArgumentNullException.ThrowIfNull(alert);
 
@@ -45,6 +48,7 @@ internal sealed class AlertRow
             RelatedTransactionIds = [.. alert.RelatedTransactionIds],
             Status = AlertStatus.Open,
             CreatedAt = createdAt,
+            TraceId = traceId,
         };
     }
 }

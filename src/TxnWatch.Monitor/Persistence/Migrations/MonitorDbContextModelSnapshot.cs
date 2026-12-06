@@ -70,6 +70,11 @@ namespace TxnWatch.Monitor.Persistence.Migrations
                         .HasDefaultValue("Open")
                         .HasColumnName("status");
 
+                    b.Property<string>("TraceId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("trace_id");
+
                     b.Property<Guid>("TransactionId")
                         .HasColumnType("uuid")
                         .HasColumnName("transaction_id");
@@ -143,6 +148,11 @@ namespace TxnWatch.Monitor.Persistence.Migrations
                     b.Property<int>("SourcePartition")
                         .HasColumnType("integer")
                         .HasColumnName("source_partition");
+
+                    b.Property<string>("TraceId")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("trace_id");
 
                     b.Property<string>("Type")
                         .IsRequired()

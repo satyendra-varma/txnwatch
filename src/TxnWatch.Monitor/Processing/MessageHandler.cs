@@ -82,7 +82,8 @@ internal sealed class MessageHandler(
         }
 
         // Ground truth for the report only. The rules never see it.
-        var source = new MessageSource(message.Partition.Value, message.Offset.Value, message.Message.Headers.GetLastString(MessageHeaders.DemoScenario));
+        var source = new MessageSource(message.Partition.Value, message.Offset.Value,
+            message.Message.Headers.GetLastString(MessageHeaders.DemoScenario), activity?.TraceId.ToHexString());
 
         ProcessResult result;
         try

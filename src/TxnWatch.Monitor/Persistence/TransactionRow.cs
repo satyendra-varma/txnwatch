@@ -38,6 +38,13 @@ internal sealed class TransactionRow
 
     public required DateTimeOffset ProcessedAt { get; init; }
 
+    /// <summary>
+    /// The W3C TraceId (32 hex) the message was processed under: from an alert or a transaction to its whole journey
+    /// in Splunk. Not part of the redelivery comparison: a re-publish may carry a new trace for the same transaction,
+    /// and the first one is kept. Null for rows from before M3.
+    /// </summary>
+    public string? TraceId { get; init; }
+
     public Transaction ToDomain() =>
         new(TransactionId, AccountId, OccurredAt, Amount, Currency, Type, Channel, CounterpartyCountry);
 }

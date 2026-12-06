@@ -7,8 +7,12 @@ using TxnWatch.Monitor.Persistence;
 
 namespace TxnWatch.Monitor.Processing;
 
-/// <summary>Where a message came from, for traceability columns and the report. DemoScenario is never used by rules.</summary>
-internal readonly record struct MessageSource(int Partition, long Offset, string? DemoScenario);
+/// <summary>
+/// Where a message came from, for traceability columns and the report. DemoScenario is never used by rules.
+/// TraceId is the "process transactions" activity's: the generator's TraceId, or a new one when the message
+/// carried no valid traceparent.
+/// </summary>
+internal readonly record struct MessageSource(int Partition, long Offset, string? DemoScenario, string? TraceId = null);
 
 internal enum ProcessOutcome
 {
@@ -66,9 +70,10 @@ internal sealed class TransactionProcessor(
         // Interpolated SQL: EF turns every {value} into a parameter. Nothing is concatenated.
         var inserted = await db.Database.ExecuteSqlAsync($"""
             INSERT INTO transactions (transaction_id, account_id, occurred_at, amount, currency, type, channel,
-                                      counterparty_country, demo_scenario, source_partition, source_offset, processed_at)
+                                      counterparty_country, demo_scenario, source_partition, source_offset, processed_at, trace_id)
             VALUES ({t.TransactionId}, {t.AccountId}, {t.OccurredAt}, {t.Amount}, {t.Currency}, {t.Type.ToString()},
-                    {t.Channel.ToString()}, {t.CounterpartyCountry}, {source.DemoScenario}, {source.Partition}, {source.Offset}, {now})
+                    {t.Channel.ToString()}, {t.CounterpartyCountry}, {source.DemoScenario}, {source.Partition}, {source.Offset}, {now},
+                    {source.TraceId})
             ON CONFLICT (transaction_id) DO NOTHING
             """, cancellationToken);
 
@@ -93,7 +98,7 @@ internal sealed class TransactionProcessor(
         var alerts = engine.Evaluate(t, history.ConvertAll(row => row.ToDomain()));
         if (alerts.Count > 0)
         {
-            db.Alerts.AddRange(alerts.Select(a => AlertRow.From(a, now)));
+            db.Alerts.AddRange(alerts.Select(a => AlertRow.From(a, now, source.TraceId)));
             await db.SaveChangesAsync(cancellationToken);
         }
 
