@@ -1,0 +1,33 @@
+{
+  "$comment": "Single source of truth for TxnWatch's Entra objects. scripts/Setup-Entra.ps1 reads it, docs/entra/setup-by-hand.md quotes it, src/TxnWatch.Api/Security/Entra.cs must equal it; a unit test checks all three. Names and values only: no tenant or client IDs, no secrets.",
+  "userSecretsId": "txnwatch-dev",
+  "apiPort": 7243,
+  "api": {
+    "displayName": "TxnWatch API",
+    "signInAudience": "AzureADMyOrg",
+    "requestedAccessTokenVersion": 2,
+    "identifierUri": "api://{appId}",
+    "scope": {
+      "value": "Alerts.Access",
+      "type": "Admin",
+      "adminConsentDisplayName": "Access TxnWatch alerts",
+      "adminConsentDescription": "Lets the signed-in user call the TxnWatch alerts API. What they may do there depends on their app role."
+    },
+    "appRoles": [
+      { "value": "Alerts.Reader", "displayName": "Alerts reader", "description": "List and view AML alerts", "allowedMemberTypes": [ "User" ] },
+      { "value": "Alerts.Reviewer", "displayName": "Alerts reviewer", "description": "List, view and close AML alerts", "allowedMemberTypes": [ "User" ] }
+    ],
+    "appRoleAssignmentRequired": true
+  },
+  "docs": {
+    "displayName": "TxnWatch API Docs",
+    "signInAudience": "AzureADMyOrg",
+    "redirectPath": "/scalar/v1",
+    "graphDelegatedPermissions": [ "openid", "profile" ]
+  },
+  "users": [
+    { "upnPrefix": "txnwatch-reader", "role": "Alerts.Reader" },
+    { "upnPrefix": "txnwatch-reviewer", "role": "Alerts.Reviewer" }
+  ],
+  "userSecrets": [ "Entra:TenantId", "Entra:ApiClientId", "Entra:DocsClientId" ]
+}
