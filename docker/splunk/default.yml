@@ -1,0 +1,38 @@
+# splunk-ansible settings for the local Splunk (mounted at /tmp/defaults/default.yml, which the image reads at
+# start and layers over its built-in defaults). No secrets here: the admin password comes from SPLUNK_PASSWORD in
+# .env, and the HEC token is provisioned by splunk-init.sh, not by this file.
+splunk:
+  # HTTP Event Collector on 8088, TLS with the dev certificate from make-dev-certs.sh. No token here: splunk-ansible
+  # would create one without an index restriction.
+  hec:
+    enable: true
+    ssl: true
+    port: 8088
+    cert: /opt/txnwatch-certs/splunk-server.pem
+    password: ""
+
+  # splunkd's REST/management port 8089 serves the same certificate, and trusts the dev CA.
+  ssl:
+    enable: true
+    cert: /opt/txnwatch-certs/splunk-server.pem
+    password: ""
+    ca: /opt/txnwatch-certs/txnwatch-dev-ca.pem
+
+  # No "what's new" tours and pop-ups in the web UI.
+  disable_popups: true
+
+  # Extra .conf files. Usage-data sharing off (system/local outranks the instrumentation app's defaults).
+  conf:
+    - key: telemetry
+      value:
+        directory: /opt/splunk/etc/system/local
+        content:
+          general:
+            sendAnonymizedUsage: false
+            sendAnonymizedWebAnalytics: false
+            sendSupportUsage: false
+            sendLicenseUsage: false
+            precheckSendAnonymizedUsage: false
+            precheckSendLicenseUsage: false
+            precheckSendSupportUsage: false
+            showOptInModal: false

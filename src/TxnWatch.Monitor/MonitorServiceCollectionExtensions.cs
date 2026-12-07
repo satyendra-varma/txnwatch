@@ -11,6 +11,7 @@ using TxnWatch.Monitor.Configuration;
 using TxnWatch.Monitor.Consumer;
 using TxnWatch.Monitor.Persistence;
 using TxnWatch.Monitor.Processing;
+using TxnWatch.Observability;
 
 namespace TxnWatch.Monitor;
 
@@ -19,6 +20,9 @@ namespace TxnWatch.Monitor;
 /// </summary>
 internal static class MonitorServiceCollectionExtensions
 {
+    /// <summary>The service name in logs: Splunk's source and the indexed field <c>service</c>.</summary>
+    public const string ServiceName = "txnwatch-monitor";
+
     /// <summary>Retries inside one processing attempt: 3 retries after the first try, 0.5 s → 1 s → 2 s, with jitter.</summary>
     internal const int DatabaseRetries = 3;
 
@@ -42,6 +46,9 @@ internal static class MonitorServiceCollectionExtensions
     /// <summary>Everything the monitor needs except the hosted services: options, rules, processing, DLQ, stats.</summary>
     public static IServiceCollection AddMonitor(this IServiceCollection services, IConfiguration configuration)
     {
+        // Without a listener StartActivity returns null: no TraceId in the logs or the database.
+        TxnWatchTracing.EnsureListening();
+
         services.AddMonitorPersistence(configuration);
 
         services.AddOptions<MonitorOptions>()

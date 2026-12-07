@@ -2,17 +2,23 @@ using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Serilog;
 using TxnWatch.Monitor;
 using TxnWatch.Monitor.Configuration;
 using TxnWatch.Monitor.Persistence;
 using TxnWatch.Monitor.Report;
+using TxnWatch.Observability;
 
 // Bootstrap logger: catches failures before configuration is read (e.g. invalid appsettings).
 Log.Logger = new LoggerConfiguration()
+    .Enrich.With<AccountIdMaskingEnricher>()
     .WriteTo.Console(formatProvider: CultureInfo.InvariantCulture)
     .CreateBootstrapLogger();
+
+// The Splunk sink reports its own failures here: one stderr line a minute at most.
+RateLimitedSelfLog.Enable();
 
 var commandLine = CommandLine.Parse(args);
 if (commandLine.UnexpectedArguments.Count > 0)
@@ -37,9 +43,15 @@ try
         });
     }
 
+    // Decided once, never throws: a missing token or CA file turns Splunk off (logged below), not the app.
+    var splunk = SplunkSinkSettings.FromConfiguration(builder.Configuration, builder.Environment.ContentRootPath);
+
     builder.Services.AddSerilog((services, logger) => logger
         .ReadFrom.Configuration(builder.Configuration)
-        .ReadFrom.Services(services));
+        .ReadFrom.Services(services)
+        // Root logger, after the configured enrichers: every sink sees masked account ids.
+        .Enrich.With<AccountIdMaskingEnricher>()
+        .WriteTo.TxnWatchSplunk(splunk, MonitorServiceCollectionExtensions.ServiceName, builder.Environment.EnvironmentName));
 
     builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = MonitorOptionsValidator.ShutdownTimeout);
     builder.Services.AddMonitor(builder.Configuration);
@@ -57,6 +69,7 @@ try
     }
 
     using var host = builder.Build();
+    SplunkLogging.LogDecision(host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TxnWatch.Observability"), splunk);
 
     if (commandLine.IsReport)
     {

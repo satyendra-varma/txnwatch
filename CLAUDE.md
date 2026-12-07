@@ -52,6 +52,12 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Git's "LF will be replaced by CRLF" warnings are expected (core.autocrlf=true; files are LF in the index and in the working tree). Don't change line endings.
 
+\- Don't leave the generator stream running with Splunk up: the licence allows 500 MB/day (a day of the stream at Debug is about 350 MB), and repeated licence warnings block search. Stop the stream with Ctrl+C as soon as a check is done.
+
+\- Splunk is opt-in (compose profile `splunk`): web UI 127.0.0.1:8000, HEC 8088, splunkd REST 8089. The admin password and the HEC token come from .env.
+
+\- Stop Splunk with `docker compose stop splunk` (clean in 15–20 s, stop\_grace\_period 2m), never by killing it: a killed Splunk repairs its indexes at the next start, which stalls the shared disk and the monitor with it. Before an `up -d` that recreates Splunk (any change to its compose service), stop it first: compose's recreate killed it after 1 s.
+
 
 
 \## Commands
@@ -70,11 +76,20 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Kafka UI's REST API for scripted checks (cluster name `txnwatch-local`): `http://127.0.0.1:8081/api/clusters/txnwatch-local/consumer-groups/aml-monitor` (state, lag); DLQ records with headers: `http://127.0.0.1:8081/api/clusters/txnwatch-local/topics/transactions.dlq/messages/v2?mode=EARLIEST&limit=50`.
 
+\- Splunk: `docker compose --profile splunk up -d` (a first start on new volumes takes up to 15 min; `docker compose --profile splunk ps -a` until `splunk` is healthy and `splunk-init` Exited (0)). The HEC token into user-secrets, once per machine: `./scripts/Set-SplunkDevSecrets.ps1`.
+
+\- Splunk end-to-end tests (compose Splunk running): `$env:TXNWATCH_SPLUNK_E2E = '1'; dotnet test --project tests/TxnWatch.IntegrationTests; Remove-Item Env:TXNWATCH_SPLUNK_E2E`. Without the variable they report themselves skipped.
+
+\- Splunk REST search from a script, the password staying inside the container (Git Bash): `MSYS_NO_PATHCONV=1 docker exec -i txnwatch-splunk bash -c 'printf "user = \"admin:%s\"\n" "$SPLUNK_PASSWORD" | curl -s -K - --cacert /opt/txnwatch-certs/txnwatch-dev-ca.pem https://localhost:8089/services/search/jobs/export --data-urlencode "search=search index=txnwatch | stats count by service" -d output_mode=csv -d earliest_time=-24h'`. Today's licence use: the same with `search index=_internal source=*license_usage.log type=Usage | stats sum(b) by idx` and `earliest_time=@d` (Splunk's day is UTC).
+
+\- Splunk's config and logs need the splunk user: `docker exec -u splunk txnwatch-splunk /opt/splunk/bin/splunk btool <conf> list --debug`; splunkd's log is /opt/splunk/var/log/splunk/splunkd.log.
 
 
-\## Status (2026-12-05)
 
-\- M1 and M2 are merged to main (PR #2). Next is M3 (BUILD\_NOTES, "Not built yet"): plan it into docs/plans/M3-plan.md first, then build on a new branch from main.
+\## Status (2026-12-06)
 
-\- The local stack keeps every earlier run, so the report covers all of it (1,461 messages at the end of M2). The DLQ has 18 records for 10 distinct messages: the 2-monitor Classic demo's group `aml-monitor-classic` dead-lettered them again, and 2 early dev-time broken messages without an `x-demo-scenario` header show up in the report as normal traffic "sent but not stored". For a clean slate, see "Start over" in the README.
+\- M1 and M2 are merged to main (PR #2). M3 (Splunk and one TraceId end to end) is done on branch `m3-splunk`: commits 0–9, not pushed, not merged. Results, decisions and the run A slowdown investigation are in BUILD_NOTES; docs/plans/M3-plan.md is the plan and docs/plans/M3-progress.md the (superseded) handover. 1,206 tests (361 methods). Next per BUILD_NOTES "Not built yet": M4, after you merge M3.
 
+\- The dev CA's private key is in docker/splunk/ca-key/ (git-ignored), which only `splunk-certs` mounts; docker/splunk/certs/ holds the certificates Splunk and the apps use.
+
+\- The local stack keeps every earlier run, so the report covers all of it: 19,522 messages produced to `transactions` by the end of M3 (3-day retention had deleted the oldest 1,461 by 2026-12-06, so the report reads 18,061), 19,508 rows in PostgreSQL (17,907 with a trace\_id), 221 alerts. The DLQ has 22 records for 14 distinct messages: M2's 18 (the 2-monitor Classic demo's group `aml-monitor-classic` dead-lettered 10 messages again) plus M3's `demo broken`. 2 early dev-time broken messages without an `x-demo-scenario` header show up in the report as normal traffic "sent but not stored". Splunk's index `txnwatch` holds everything since M3 commit 3. For a clean slate, see "Start over" in the README.

@@ -1,0 +1,5 @@
+# Everything in this app is shared system-wide (export = system): the field extractions, saved searches and
+# the dashboard also work from Search & Reporting, not only inside the TxnWatch app.
+[]
+access = read : [ * ], write : [ admin ]
+export = system

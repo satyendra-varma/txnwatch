@@ -1,9 +1,11 @@
 # Build notes
 
 One entry per decision: **what**, **why**, and **Simplification** where this is not production-grade.
-Milestones 1 and 2 are built. Anything said about M3–M7 is a plan, and is labelled as one.
+Milestones 1, 2 and 3 are built. Anything said about M4–M7 is a plan, and is labelled as one.
 
 M2 (2026-12-04): TxnWatch.Monitor (group aml-monitor) → PostgreSQL 18. 4 pure Domain rules over event-time windows; transaction row = inbox (INSERT … ON CONFLICT DO NOTHING) + UNIQUE (TransactionId, RuleId); offsets stored after the DB commit, auto-committed every 5 s and on handover. DLQ only for messages that can never succeed (9 error headers); DB outage → pause, never DLQ. Verified: hard kill, an accidental full reboot (6 redelivered, 0 duplicates), 2 monitors (KIP-848 and classic), DB stop/start. 247 test methods / 1,000 cases. Not exercised: a held message's partition revoked during an outage; lost partitions; two monitors migrating at the same instant. Simplifications: 1 broker, migrations at startup (Development only), dev password, DLQ is at-least-once, no DLQ replay tool.
+
+M3 (2026-12-05): both programs log to Splunk 10.6.2 (compose profile `splunk`) through HEC over verified TLS (a private dev CA that the apps trust and nothing else does), with a token that can write only to index `txnwatch`; Serilog 4 batching in memory; account ids masked before any sink. One W3C TraceId per transaction, from the generator's `Activity` through the Kafka `traceparent` header to the monitor's logs, its rows and alerts (`trace_id`) and its DLQ record. The Splunk side is an app in the repo: index caps, props, saved searches, a dashboard, a DLQ alert. Measured: a 2-minute Splunk outage loses nothing; the drop path (the first ~80 s of a long outage, and everything queued when a program stops); a monitor slowdown during Splunk restarts traced to disk stalls from Splunk's index repair after an unclean stop, not to CPU or the sink; 791 bytes per message at Debug. 361 test methods / 1,206 cases. Simplifications: one Splunk instance, admin user, trial licence, in-memory log buffer, no HEC ack, no span export, last-4 masking.
 
 - [Kafka for a RabbitMQ user](#kafka-for-a-rabbitmq-user)
 - [Consuming, for a RabbitMQ/MassTransit user](#consuming-for-a-rabbitmqmasstransit-user)
@@ -19,6 +21,12 @@ M2 (2026-12-04): TxnWatch.Monitor (group aml-monitor) → PostgreSQL 18. 4 pure 
 - [Monitor: processing and failures](#monitor-processing-and-failures)
 - [Monitor: persistence](#monitor-persistence)
 - [Monitor: report](#monitor-report)
+- [Splunk for a Seq user](#splunk-for-a-seq-user)
+- [Splunk in Docker](#splunk-in-docker)
+- [Splunk: index, searches, dashboard, alert](#splunk-index-searches-dashboard-alert)
+- [Logging: Serilog → Splunk HEC](#logging-serilog--splunk-hec)
+- [Tracing: one TraceId end to end](#tracing-one-traceid-end-to-end)
+- [Splunk cheat sheet](#splunk-cheat-sheet)
 - [Tests and CI](#tests-and-ci)
 - [Verified on this machine](#verified-on-this-machine)
 - [Not built yet](#not-built-yet)
@@ -62,7 +70,7 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
 
 ## Solution and build
 
-### Project layout: Domain, Contracts, Kafka, Generator, Monitor
+### Project layout: Domain, Contracts, Kafka, Observability, Generator, Monitor
 - **What:**
   - `TxnWatch.Domain`: Transaction, enums, `AmlThresholds`, and `Rules/` (`IRule`, the four rules, `AmlRuleEngine`,
     `Alert`). No dependencies.
@@ -70,9 +78,14 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
     dead-letter header and reason names, the broken-message names, and `TryReadSchemaVersion`. No wire change.
   - `TxnWatch.Kafka`: the Confluent.Kafka plumbing both apps share: `KafkaProducerSettings` (acks=all,
     idempotence, `Murmur2Random`, no topic auto-creation), librdkafka log mapping, the startup topic probe, the
-    serializer adapter, `TraceParent`, header helpers. The plan named the reader `GetString`; it is
+    serializer adapter, `TraceContext` (W3C `traceparent` inject/extract, M3), the OpenTelemetry messaging tag
+    names, header helpers. The plan named the reader `GetString`; it is
     `GetLastString`, because Kafka headers can repeat a name and the name should say which one you get (the last,
     as Confluent's own `GetLastBytes` does).
+  - `TxnWatch.Observability` (M3): what both apps need for Splunk and tracing: the `Splunk` settings check, the HEC
+    sink wiring and its TLS trust, the HEC event formatter, account-id masking, the rate-limited SelfLog, and the
+    shared `ActivitySource`. It references no TxnWatch project; its packages are Serilog, `Serilog.Sinks.Splunk`, and
+    the configuration binder and logging abstractions (for options binding and its one startup line).
   - `TxnWatch.Generator` (worker, scenarios, producer, demo command) and `TxnWatch.Monitor` (Worker SDK: consumer,
     processing, persistence, report). The Monitor doesn't reference the Generator.
 - **Why:** The wire format is a published language that must change slower than the domain model: if Contracts
@@ -116,10 +129,11 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
   tool would be whatever version each machine happened to install.
 
 ### `.gitattributes`
-- **What:** `*.sh text eol=lf`, and golden JSON files LF too.
+- **What:** `*.sh text eol=lf`, golden JSON files LF too, and everything under `docker/splunk/` (M3).
 - **Why:** On Windows, Git converts text to CRLF on checkout. `docker/kafka/create-topics.sh` runs inside a
   Linux container, and a CRLF script fails with `/bin/sh^M: bad interpreter`. The golden file is compared
-  byte-for-byte, so it must not change between OSes.
+  byte-for-byte, so it must not change between OSes. Splunk's `.conf` files are read inside a Linux container
+  too, where a CRLF line would end its value in `\r` (`index = txnwatch\r`) and silently not match.
 
 ### No MediatR / CQRS
 - **Why:** The generator is a producer loop: tick, build a transaction, hand it to Kafka. The monitor is a consume
@@ -141,7 +155,7 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
 ### Memory
 - **What:** `KAFKA_HEAP_OPTS=-Xms512m -Xmx512m`, container limit 1 GB. Kafka UI: `-Xmx256m`, limit 512 MB.
   PostgreSQL: limit 512 MB. The healthcheck CLI gets `-Xmx64m`.
-- **Why:** 16 GB laptop, and Splunk joins in M3. Kafka needs little heap: it relies on the OS page cache for
+- **Why:** 16 GB laptop, and Splunk joined in M3 (2 GB limit; see [Splunk in Docker](#memory-2-gb-limit)). Kafka needs little heap: it relies on the OS page cache for
   log data, which is why the container limit is well above the heap. The healthcheck runs a second JVM inside
   the container, and without its own small heap it would inherit the broker's 512 MB. (Same trap with the Kafka
   CLI tools: run them with `KAFKA_HEAP_OPTS="-Xms64m -Xmx64m"`. Adding only `-Xmx64m` fails, because the
@@ -187,13 +201,15 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
 
 ### Published ports are bound to `127.0.0.1` only
 - **What:** Kafka `127.0.0.1:9092`, Kafka UI `127.0.0.1:${KAFKA_UI_PORT:-8080}`, PostgreSQL
-  `127.0.0.1:${POSTGRES_PORT:-5432}`. The internal listener (29092) and the controller (9093) aren't published at all.
+  `127.0.0.1:${POSTGRES_PORT:-5432}`, and with the `splunk` profile (M3) Splunk's web UI `127.0.0.1:8000`, HEC
+  `127.0.0.1:8088` and splunkd's REST port `127.0.0.1:8089`. The internal listener (29092), the controller (9093)
+  and Splunk's forwarder input (9997) aren't published at all.
 - **Why:** The broker is plaintext with no authentication, Kafka UI has no login and can produce and delete
   messages, and PostgreSQL has a development password. A short `"9092:9092"` binds on **all** interfaces, which
   would offer all three to anyone on the same network.
 - **Verified:** `Get-NetTCPConnection -State Listen` shows Docker (`com.docker.backend`) listening on
   `127.0.0.1:9092`, `127.0.0.1:8081` and `127.0.0.1:5435` only (8081 and 5435 from `.env`; see Kafka UI and
-  PostgreSQL below).
+  PostgreSQL below). M3: 8000, 8088 and 8089 on `127.0.0.1` only too.
 - **Not covered:** the Testcontainers integration tests start their own throwaway containers (and Testcontainers'
   Ryuk cleanup container) on random high ports. Docker publishes those on all interfaces (`::`), its default when no
   host IP is given. They live only while the tests run, with test data only. To change Docker's default for every
@@ -253,6 +269,9 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
   so the port can be overridden without editing the compose file: `Copy-Item .env.example .env` gives
   `KAFKA_UI_PORT=8081`. Compose reads `.env` from the project folder by itself, and `.env` is git-ignored, so each
   machine keeps its own.
+- **The demo's hint stays generic (decided in M3):** `demo` prints "Kafka UI: http://localhost:8080 (or the
+  KAFKA_UI_PORT in your .env)". The generator doesn't read compose's `.env`, and teaching it to, just for one hint
+  line, would couple a .NET program to a compose file. The line names the default and the variable instead.
 - **Simplification:** No login. Kafka UI can produce and delete messages, so a shared environment would put it
   behind SSO with read-only roles.
 
@@ -333,10 +352,9 @@ The same table, from the consumer's side: what each MassTransit/RabbitMQ habit b
 
 ### Headers
 - **`traceparent`** (W3C Trace Context, `00-<32 hex trace id>-<16 hex span id>-01`): a new root trace per
-  transaction, because each one starts here with no upstream caller. The monitor parses it with the BCL's
-  `ActivityContext.TryParse` and puts the trace id on every log line for that message. M3 will replace the
-  hand-made value with a real `Activity` so one trace id follows a transaction through generator → Kafka →
-  monitor → Splunk (plan).
+  transaction, because each one starts here with no upstream caller. Since M3 it comes from a real `Activity` (the
+  producer span), and the monitor continues that trace, so one TraceId follows a transaction through generator →
+  Kafka → monitor → PostgreSQL → Splunk. See [Tracing](#tracing-one-traceid-end-to-end).
 - **`x-demo-scenario`** (`none`, `structuring`, `structuring-near-miss`, `broken-json`, …): ground truth for measuring
   what the monitor catches (true positives, false positives on near-misses, misses). **The monitor never uses it for
   detection**, and the same goes for the `DEMO-`/`INJ-` account prefixes. `MessageParser` doesn't read headers at
@@ -521,7 +539,9 @@ with its own reason ([DLQ record](#the-dlq-record)).
   `[LoggerMessage]` methods in `GeneratorLog.cs`: stable EventIds, no allocations when a level is off (that matters for
   the per-message Debug line), and named properties (`AccountId`, `TransactionId`, `Partition`, `Offset`, `Scenario`)
   that stay structured fields for any sink. librdkafka's own logs go through the same pipeline instead of stderr.
-  M3 adds a Splunk HEC sink without code changes (plan).
+  M3 added the Splunk HEC sink and account-id masking through `TxnWatch.Observability`
+  ([Logging: Serilog → Splunk HEC](#logging-serilog--splunk-hec)); the EventIds stayed, and four event names
+  changed so a journey reads well in Splunk.
 - **Demo command, option (a):** `dotnet run --project src/TxnWatch.Generator -- demo <scenario|all|list>`. Same binary,
   same DI registrations, same `TransactionProducer`, so a demo message can't be partitioned or serialized differently
   from a stream message. A separate CLI would be a second producer setup that could drift. An HTTP endpoint would be
@@ -803,12 +823,14 @@ Each is shown with what the 2-monitor demo logs (monitor A running, monitor B st
   straight back.
 
 ### Logging
-- **Per-message scope:** `Partition`, `Offset`, `AccountId`, `TransactionId`, `TraceId` (from `traceparent`) are
-  structured properties on every log event while a message is handled. The console template renders them as a
-  suffix, e.g. `[p1@27 DEMO-FF53E9DB2D tx 01a239fb-… trace a4d6dfb0…]`, via `{MessageContext:l}`. A message that
-  doesn't parse shows what's known (position and key).
+- **Per-message scope:** `Partition`, `Offset`, `AccountId`, `TransactionId` are structured properties on every log
+  event while a message is handled; since M3 the `TraceId` and `SpanId` come from the processing `Activity`, which
+  continues the producer's trace. The console template renders them as a suffix, e.g.
+  `[p1@27 ****DB2D tx 01a239fb-… trace a4d6dfb0…]`, via `{MessageContext:l}` (account ids masked since M3). A message
+  that doesn't parse shows what's known (position and key).
 - Every 10 s: `Processed, redelivered, alerts, dead-lettered, paused`. In Development, `TxnWatch` logs at Debug, so
-  each message also gets a `Processed: N alerts` line.
+  each message also gets a `Processed: N alerts` line (event `TransactionProcessed`, 3300, logged before the
+  message's `AlertRaised` lines since M3).
 - **EF Core's command, connection, query and update logs and Polly's telemetry are set to Fatal.** During an outage
   they printed an Error with a full stack trace for every failed attempt. The monitor's own lines (`Database
   retry`, `OUTAGE`) say the same in one line each. To see EF's SQL while debugging, lower
@@ -818,7 +840,8 @@ Each is shown with what the 2-monitor demo logs (monitor A running, monitor B st
 - **One event, one line:** Npgsql puts that DETAIL after a blank line inside `PostgresException.Message`, which split
   the overflow demo's `Processing failed` and `Dead-lettered` lines over three console lines. Log text now joins
   lines with a space (`ExceptionText.OneLine`); the DLQ's `x-dlq-error-message` header keeps the message as it was.
-  Found in the live demo run; matters for any line-based log shipper (Splunk in M3), which would split the event.
+  Found in the live demo run; matters for any line-based log shipper, which would split the event (M3 sends JSON
+  over HEC, where an event can't be split, but a forwarder reading a file could).
 
 ---
 
@@ -1044,13 +1067,642 @@ Every failure is one of three things: transient (retry soon), the environment (w
   the crash test is designed to catch.
 - **Simplification:** it reads whole topics into memory. Fine for thousands of messages, not for millions.
 
+## Splunk for a Seq user
+
+Seq is the log server most .NET teams meet first. Splunk does the same job at bank scale, with different words.
+
+| Splunk | Seq | What it means for TxnWatch |
+|---|---|---|
+| **HEC** (HTTP Event Collector): an HTTPS endpoint (8088) that takes JSON events, authenticated by a token in an `Authorization: Splunk <token>` header | Seq's ingestion API (`/api/events/raw`) with an API key | Both apps post batches of JSON events to `https://127.0.0.1:8088/services/collector/event` through `Serilog.Sinks.Splunk` |
+| **HEC token limited to an index** (`indexes = txnwatch`) | An API key with only the Ingest permission | The token can write to `txnwatch` and nothing else: an event naming `main` is refused (HTTP 400, HEC code 7). It can't search at all |
+| **Universal Forwarder**: an agent that tails log files and ships them | Seq Forwarder | Not used: the apps send directly. See [HEC vs forwarder vs collector](#hec-vs-universal-forwarder-vs-the-opentelemetry-collector) |
+| **OpenTelemetry Collector** with the `splunk_hec` exporter | Seq's OTLP ingestion | The production path (not built) |
+| **Index**: a named store with its own retention and size limit | One store, with retention policies over it | `txnwatch` (14 days, 1 GB). Splunk's own logs go to `_internal`, `_audit` etc. |
+| **host / source / sourcetype**: default fields on every event; the sourcetype names the parsing rules | Properties on the event; Seq has no parsing step (it receives structured CLEF) | `source` = the program (`txnwatch-generator`, `txnwatch-monitor`); `sourcetype` = `txnwatch:log`, whose rules say "this is JSON" |
+| **Search-time extraction** (`KV_MODE = json`) vs **indexed fields** | Every property is structured and indexed, always | Every JSON key is a field at search time; only `service` and `environment` are stored at index time, for fast `service=…` and `tstats` |
+| **SPL**: a pipeline of commands, `search … \| stats … \| sort …` | Seq's filter expressions and SQL-like queries | See the [cheat sheet](#splunk-cheat-sheet) |
+| **Saved search / alert**: a search with a name, optionally on a schedule with a trigger condition | Signals and alerts | "follow a trace", the masking check, and the DLQ alert (every minute) |
+| **Dashboard** (Dashboard Studio: JSON definition) | Seq dashboards | One overview with a TraceId box |
+| **Licensing by daily ingest volume** (GB/day) | Licensing per user/seat | Every byte logged costs money. This shapes the event schema ([why no template](#the-event-schema-hec-envelope-eventname-no-template)) and the log levels ([volume](#log-volume-and-the-licence-debug-vs-information-measured)) |
+| **Indexer acknowledgement** (HEC `useACK`): a second call confirms an event was written to disk | Nothing comparable | Off. [Why](#no-hec-indexer-acknowledgement) |
+
+---
+
+## Splunk in Docker
+
+### Image `splunk/splunk:10.6.2`, compose profile `splunk`
+- **What:** three services under `profiles: [splunk]`, the kafka-init pattern: `splunk-certs` (one-shot: the dev CA) →
+  `splunk` → `splunk-init` (one-shot: the HEC token). All three use the same image (`x-splunk-image` anchor), so
+  there's one download. `docker compose --profile splunk up -d` starts them; plain `docker compose up -d` is still
+  the fast Kafka + PostgreSQL stack. `COMPOSE_PROFILES=splunk` in a personal `.env` makes Splunk the default on one
+  machine.
+- **Usage data sharing off:** `default.yml` writes a `telemetry.conf` into `system/local` (which outranks the
+  instrumentation app's defaults) with every `send*` and `precheckSend*` setting false and no opt-in pop-up.
+  Verified with `btool telemetry list general --debug`: all eight values come from
+  `/opt/splunk/etc/system/local/telemetry.conf` and are `False`.
+- **Simplification:** one all-in-one instance (indexer, search head and HEC in one container) and only the `admin`
+  user. Production: an indexer cluster with HEC behind a load balancer, separate search heads, and roles for people
+  (through SSO) and for every token.
+- **Why a profile (variation b):** the image is large (2.16 GB compressed, **7.82 GB unpacked**; S: went from
+  29.5 to 18.78 GB free after the pull), needs about 1.5 GB of RAM, and takes minutes to start. The integration tests
+  and a quick M1/M2 demo don't need it.
+- `10.6.2` was the `latest` digest on 2026-11-19. Pinned like every other image.
+- **Licence acceptance is the user's act:** `SPLUNK_START_ARGS=--accept-license` and
+  `SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com` (required from 10.x) are in `.env.example` but **commented
+  out**, with links to the terms. Nobody accepts Splunk's terms by copying a file. Unset, the image refuses to start.
+- **Deviation (gate G5): `${VAR:-}`, not `${VAR:?}`.** Compose interpolates `${VAR:?message}` for *every* service,
+  including those in an inactive profile, so plain `docker compose up -d` failed on a machine without the Splunk
+  variables. The Splunk variables use `${VAR:-}` instead, and the scripts check their own (`: "${X:?…}"`), so a
+  missing value still fails loudly, in the container that needs it.
+
+### Start-up time: `start_period: 15m`
+- **Measured:** the first start on new volumes took **10.5 minutes** to healthy (ansible total 10:14: "Start Splunk
+  via CLI" 353 s, "Update /opt/splunk/etc" 105 s, "Hash the password" 56 s). A restart on existing volumes: about
+  3 minutes (ansible 2:53, "Start Splunk via CLI" 82 s). After a Windows reboot, about 1 minute; after
+  `docker compose stop/start`, about 2 minutes.
+- **Why 15m:** the plan's 5 minutes was too short for a first start, and a failed health check before
+  `start_period` ends doesn't count. The healthcheck is the image's own `checkstate.sh` (splunkd answers on 8089);
+  `start_interval: 5s` reports healthy within 5 s once it's ready. `splunk-init` waits for `service_healthy`.
+
+### Stopping Splunk: `stop_grace_period: 2m`
+- **The problem:** compose gives a container 10 s after SIGTERM, then SIGKILLs it. splunkd needs longer to shut
+  down: `docker compose stop splunk` ended in **exit 137** (OOMKilled false) every time it was checked (before step
+  11, and in trials 1 and 2 of the [slowdown investigation](#logging-must-never-slow-the-monitor-the-run-a-slowdown-investigated)).
+- **Why it matters:** a killed splunkd's next start is "dirty" (`Indexer was started dirty` in `splunkd.log`): it
+  checks and repairs its hot buckets, and that repair can saturate the disk the whole Docker VM shares. That is what
+  slowed the monitor in run A.
+- **Fix (commit 9):** `stop_grace_period: 2m` on `splunk` (the container's `StopTimeout` is then 120).
+- **Measured clean stop:** SIGTERM reaches the image's entrypoint, which runs `splunk stop`. splunkd waited 5 s
+  before it began (`SHUTDOWN_SIGNALED`, then `ShutdownLevel_Begin`), logged `Shutdown complete in 6.191 seconds`
+  12.2 s after the signal, and the container exited **14.1 s** after it (exit 143: the entrypoint's own exit after
+  the trap, not a kill); `docker compose stop` returned after 15.4 s. The next start was clean: no `started dirty`.
+  A second stop, with nothing else running, took 18.1 s (`Shutdown complete in 10.17 seconds`; compose returned
+  after 19.5 s), again exit 143 and a clean start. So 10 s always fell short.
+- **Don't let compose recreate a running Splunk.** A `docker compose up -d` that recreated `splunk` (after this
+  very change to its service) sent SIGTERM and then SIGKILL **1.0 s later** (`docker events`: `kill` signal 15 at
+  04:30:26.128, signal 9 at 04:30:27.143, exit 137; Docker Compose v5.1.4), ignoring both the 10 s default and the
+  new grace period. That start was dirty and stalled the monitor for 52 s. So: `docker compose stop splunk` first,
+  then `up -d` (or `up -d --timeout 120`; not tried).
+- Kafka and PostgreSQL stop within the default 10 s, so they keep it.
+
+### Memory: 2 GB limit
+- **Measured:** 1.45 GiB at first start; 1.38–1.55 GiB with both apps logging (1.38 GiB on 2026-12-06 with the
+  stream running); 1.38–1.68 GiB for the throwaway Free instance. Never OOMKilled (`docker inspect`), so the plan's
+  fallback (3 GB) wasn't needed.
+- With everything running (Kafka, Kafka UI, PostgreSQL, Splunk) the containers use about 2.37 GiB of the Docker
+  VM's 7.47 GiB. The two apps on the host add 131 MB (monitor) and 68 MB (generator) working set.
+
+### Disk: a cap on every index, because `minFreeSpace` can't see S:
+- **What:** `indexes.conf` in the app: `txnwatch` keeps 14 days (`frozenTimePeriodInSecs = 1209600`, the same as the
+  `transactions.dlq` topic, so every dead letter's logs exist while it can be replayed) and at most 1 GB
+  (`maxTotalDataSizeMB = 1024`). `maxHotSpanSecs = 86400`: a bucket spans at most a day, so retention deletes whole
+  days, the idea of Kafka's `segment.ms`. Splunk's own `_internal`, `_introspection`, `_metrics` and `_audit`: 7 days
+  and 256–512 MB each.
+- **Why explicit caps:** Splunk's own safety net, `minFreeSpace` (5 GB), measures the free space of the disk *it*
+  sees. In Docker Desktop that's the WSL2 virtual disk, which reports far more space than S: has left. It would
+  never trigger before S: filled up.
+- **Fixed in commit 9: a cap smaller than one bucket isn't a cap.** The size cap deletes only warm and cold buckets;
+  a hot bucket rolls when it reaches `maxDataSize`. Splunk's defaults for its own indexes are 1,000 MB
+  (`_internal`), 1,024 MB (`_introspection`) and 750 MB (`auto`, `_metrics` and `_audit`), all bigger than our
+  256–512 MB caps, so one hot bucket could have outgrown its index's cap, and splunkd said so at every start: 500
+  times `Max bucket size is larger than the index size limit` in `splunkd.log` (seen while reading it for the
+  slowdown investigation). Now `maxDataSize` is a quarter of the cap at most: 128 MB for `_internal`, 64 MB for the
+  others. `txnwatch` keeps `auto` (750 MB under a 1,024 MB cap) and rolls daily anyway (`maxHotSpanSecs`).
+  Verified after a restart: `btool` shows the new values, and the warning no longer appears (0 since that start).
+- **Measured:** `txnwatch` 2 MB for 7,591 events; `_internal` 28 MB (319,994 events); `_introspection` 22 MB.
+  Splunk logs far more about itself than TxnWatch logs. Volumes: `txnwatch_splunk-etc` 2.03 GB (mostly the image's
+  own `/opt/splunk/etc`, copied into the volume at first start) and `txnwatch_splunk-var` 1.46 GB.
+- **Docker's virtual disk only grows.** S: lost about 4 GiB during the Free-licence test (11 → 6.8 GiB free) and
+  didn't get it back when the throwaway container and volume were removed: `docker_data.vhdx` (27.47 GB) doesn't
+  shrink by itself. Compacting it stops every container on the machine, so it's left to the owner (README,
+  troubleshooting).
+
+### TLS: a private dev CA, verified (variation d)
+- **What:** `splunk-certs` runs `docker/splunk/make-dev-certs.sh` once: a local CA (RSA 2048, "TxnWatch local dev CA
+  (not for production)") and one server certificate with SAN `IP:127.0.0.1`, `DNS:localhost`, `DNS:splunk`, valid
+  for a year, in the git-ignored `docker/splunk/certs/`. HEC (8088) and splunkd's REST port (8089) both serve it.
+  The apps trust that CA and nothing else: `SocketsHttpHandler.SslOptions.CertificateChainPolicy` =
+  `X509ChainPolicy { TrustMode = CustomRootTrust, CustomTrustStore = { ca } }`. The hostname is checked; nothing is
+  turned off. Without `Splunk:TrustedCaFile` the normal OS trust store applies, which is the production path (the
+  bank's PKI). There is no code path that disables certificate validation.
+- **Why:** the CA is never added to the Windows store, so a leaked dev CA key can fool only TxnWatch, not the
+  browser or anything else on the machine.
+  - Rejected (a), Splunk's default certificate: its CA ships in every Splunk install (anyone can mint a "valid"
+    one), and its name doesn't match 127.0.0.1.
+  - Rejected (b), skipping validation in Development: a "disable validation" switch in a bank repo is a finding
+    waiting to happen, and it gets copied into production code.
+  - Rejected (c), plain HTTP: the token would travel in clear text, and there'd be no TLS to show.
+- **Deviation (gate G4): Splunk's OpenSSL, called directly.** `splunk cmd openssl` fails in the one-shot container
+  (it needs `/opt/splunk/etc/splunk-launch.conf`, which only exists after Splunk's first start). The script runs
+  `/opt/splunk/bin/openssl` with `LD_LIBRARY_PATH=/opt/splunk/lib` and a minimal `OPENSSL_CONF`.
+- **Certificates outside `/opt/splunk`:** mounted read-only at `/opt/txnwatch-certs` (see G2 below for why not under
+  `/opt/splunk`).
+- **Fixed in commit 9: the CA's private key stays out of Splunk.** The script used to write the CA's key next to the
+  certificates, and `splunk` and `splunk-init` mount that whole folder, so code running inside Splunk could have
+  issued certificates TxnWatch trusts (agent C's review). Now the key lives in `docker/splunk/ca-key/` (git-ignored),
+  which only the one-shot `splunk-certs` mounts. At its next run the script moved the existing key there, so the CA,
+  and the apps' trust in it, didn't change. Verified: inside the Splunk container `/opt/txnwatch-certs` holds
+  `splunk-server.pem` and `txnwatch-dev-ca.pem` only. Splunk still holds its own server key (inside
+  `splunk-server.pem`): it needs that to serve TLS.
+- **Verified (G3):** from the host, `curl.exe --cacert`: 8088 → 200, 8089 → 401 (no credentials),
+  `ssl_verify_result` 0; without the CA, curl exits 60 (untrusted). Inside the network, `splunk-init` verifies TLS
+  to `splunk:8089`. The .NET path is covered by the e2e test. `CaChainPolicyTests` builds an in-memory CA and leaf:
+  ours builds, an unrelated CA's leaf doesn't.
+- **The hostname check, tested (commit 9, agent C's review):** nothing proved that a custom chain policy keeps
+  `SslStream`'s name check. `HecTlsAndMaskingTests` serves a certificate from the trusted CA, issued for another
+  host (`DNS:splunk.invalid`), on 127.0.0.1: the chain builds, and the request still fails with
+  `AuthenticationException` "RemoteCertificateNameMismatch"; the control, the same CA's certificate for 127.0.0.1,
+  gets 200. So `CustomRootTrust` replaces the trust anchor and nothing else.
+- **Simplification:** the dev private keys are unencrypted on disk (git-ignored), and nothing checks revocation (the
+  dev CA publishes no CRL: `RevocationMode = NoCheck` on the dev-CA path only; the OS-store path keeps the default
+  check). The web UI on 8000 is plain HTTP, on loopback only. Expired certificates are kept: `make-dev-certs.sh` prints
+  their expiry dates at every run (`docker logs txnwatch-splunk-certs`) but doesn't renew them; the README's
+  troubleshooting says how to make new ones.
+
+### The HEC token: least privilege, provisioned by `splunk-init`
+- **What:** `docker/splunk/splunk-init.sh` (bash + curl, after Splunk is healthy) talks to `https://splunk:8089`
+  with `--cacert`, never `-k`:
+  1. Checks that index `txnwatch` exists (otherwise the app didn't load): exit 1.
+  2. Creates or replaces token `txnwatch` in app `splunk_httpinput` with the value of `SPLUNK_HEC_TOKEN`,
+     `index=txnwatch`, `indexes=txnwatch`, `useACK=0`, enabled. Idempotent: unchanged → nothing; different → delete
+     and recreate.
+  3. Reads it back and asserts index, allowed indexes and enabled, like `create-topics.sh` checks partition counts.
+  4. Fails if any other enabled HEC token exists.
+  The admin password and the token reach curl in its config on stdin (`-K -`), never on its command line, so
+  neither shows up in `ps`. The token is never printed.
+- **Why not the image's `SPLUNK_HEC_TOKEN`:** splunk-ansible creates that token over REST *without* `index` or
+  `indexes`, so it could write into any index. A logging token should be able to do exactly one thing.
+- **Verified:** `btool` shows the token limited to `txnwatch`; a raw HEC post with `"index":"main"` gets HTTP 400,
+  code 7 ("Incorrect index"), and `main` has 0 events (the e2e test checks both).
+- `btool` has to run as the `splunk` user (`docker exec -u splunk`): as root it shows only the defaults.
+- splunk-ansible also enables a `splunktcp://9997` input (forwarder traffic). It isn't published.
+
+### The app is config as code (deviation: mounted read-write, gate G2)
+- **What:** `docker/splunk/apps/txnwatch/` is the whole Splunk configuration: `app.conf`, `indexes.conf`,
+  `props.conf`, `fields.conf`, `savedsearches.conf`, the dashboard, the navigation, and `metadata/default.meta`
+  (`export = system`, so the field rules and saved searches work from Search & Reporting too). Bind-mounted at
+  `/opt/splunk/etc/apps/txnwatch`. Deleting the Splunk volumes and starting again recreates everything from the
+  repo.
+- **Layering:** Splunk merges `default/` (the app author's) with `local/` (what the UI writes), local winning, and
+  apps by precedence. `splunk btool <conf> list --debug` shows the merged result and which file each line comes
+  from: the first tool to reach for when a setting "doesn't work".
+- **Deviation (G2): read-write, not read-only.** splunk-ansible's "Update Splunk directory owner" step chowns
+  everything under `/opt/splunk/etc` at every start, and retries for minutes on a read-only mount (`Read-only file
+  system`): the container was still unhealthy after 7 minutes. So the app is mounted read-write. What Splunk or the
+  UI could write back (`local/`, `metadata/local.meta`) is git-ignored, so a UI edit can't sneak into the repo.
+  Agent A checked: Splunk read everything and created no `local/`.
+
+### Licences: trial vs Free, measured
+- **What runs here:** the image starts with a 60-day Enterprise **trial** (quota 524,288,000 bytes/day = 500 MB,
+  expires 2027-02-04). It doesn't turn into the Free licence by itself; you switch.
+- **Measured with a throwaway Free-licence Splunk** (`txnwatch-splunk-free`, `SPLUNK_LICENSE_URI=Free`, its own volume,
+  started only while the main Splunk was stopped, then removed with its volumes):
+  - **HEC ingests under Free.** Our token, verified TLS: `{"text":"Success","code":0}`, searchable within 3 s, and
+    the token was still refused for `main` (400, code 7).
+  - **Scheduled searches run; alerts don't fire.** The DLQ search ran every minute (7 runs, all `success`) and even
+    applied its 5-minute suppression, but nothing reached Triggered Alerts (`/alerts/fired_alerts` 0,
+    `_audit action=alert_fired` 0). Free's feature list has no `Alerting` (the trial's has Alerting,
+    ScheduledAlerts and Auth).
+  - **No authentication, so no remote REST login.** `splunk-init` (its own container) got HTTP 401 "Remote login
+    disabled because you are using a free license"; so did REST from the host. Only connections from inside the
+    container to 127.0.0.1 work, with no authentication at all. `allowRemoteLogin = always` would open an
+    unauthenticated admin API: not acceptable, even on loopback.
+- **So after 2027-02-04:** with Free, log ingestion and the dashboard keep working, but the DLQ alert stops firing,
+  the web UI has no login, `splunk-init` fails (it can't log in remotely), and the e2e test can't search. The ways
+  forward are a new trial (wipe the `splunk-etc` and `splunk-var` volumes) or a developer licence. No code change
+  is planned for Free.
+- **Licence warnings:** a day over quota is a warning; under Free, 3 warnings in a rolling 30 days block search.
+  Hence the CLAUDE.md rule: never leave the generator stream running with Splunk up ([how much a day of it
+  is](#log-volume-and-the-licence-debug-vs-information-measured)).
+
+---
+
+## Splunk: index, searches, dashboard, alert
+
+### `index`, `source`, `sourcetype`, `host`, and two indexed fields
+- **What:** every event is sent with `index=txnwatch`, `source` = the program (`txnwatch-generator` /
+  `txnwatch-monitor`), `sourcetype=txnwatch:log`, `host` = the machine name, and HEC `fields`
+  `{service, environment}`.
+- **sourcetype = parsing rules:** `props.conf [txnwatch:log]`: `KV_MODE = json` (every JSON key is a field at search
+  time), `SHOULD_LINEMERGE = false` (one HEC event is one log event; a stack trace is inside a JSON string), and
+  `TRUNCATE = 20000` (Splunk's default 10,000 bytes could cut a long exception, and a cut JSON object doesn't parse).
+- **Search-time vs index-time:** search-time extraction means a new log property is searchable at once, with no
+  reindexing, and costs nothing at ingest. `service` and `environment` are *indexed* fields (`fields.conf`:
+  `INDEXED = true`), so `service=txnwatch-monitor` is an exact index lookup and `tstats` can count by them without
+  reading any event. Only fields you filter on all the time deserve that.
+
+### Saved searches
+- `TxnWatch - follow a trace`: `index=txnwatch TraceId="$trace_id$" | sort 0 _time | table _time service EventName
+  Level Message Partition Offset DeadLetterPartition DeadLetterOffset SpanId`, run as
+  `| savedsearch "TxnWatch - follow a trace" trace_id=<id>`. The names use an ASCII hyphen, not an en dash, so they
+  can be typed.
+- `TxnWatch - masking check`: any raw account id (`ACC-123456`, `DEMO-…`, `INJ-…`) anywhere in `_raw`; expected 0.
+- `TxnWatch - DLQ: message dead-lettered`: the alert below.
+- **SPL drift test:** every `EventName=…` in the app's files must exist as a `[LoggerMessage]` method in
+  `GeneratorLog`/`MonitorLog`. A rename in C# that the searches don't follow fails a unit test, not a dashboard
+  months later.
+
+### The DLQ alert: an overlapping window and a throttle
+- **What:** `index=txnwatch EventName=DeadLettered | stats count … BY service`, every minute (`* * * * *`) over the
+  last **6** minutes, triggers when there's a result, `alert.track = 1` (Activity → Triggered Alerts; no email),
+  digest mode (one alert per run, not per result), suppressed for 5 minutes after it fires.
+- **Why an overlapping window run every minute:** an event can be indexed a little after it happened (batching, a
+  slow indexer). A tumbling 1-minute window (`-1m` every minute) misses an event that's indexed after its minute's
+  run. With overlapping minutes, the next runs still see it. The cost is that the same dead letter matches several
+  runs, and the 5-minute **throttle** turns that into one alert per burst.
+- **Fixed in commit 9: window = throttle + one run.** It was 5 and 5 (agent C's review). The suppression runs from
+  the moment the alert fired, so after an alert at minute T the runs up to T+4, and at T+5 too if it starts a
+  second earlier than T did, are suppressed; the next window that counts may begin at T+1. A dead letter from the
+  minute after T, or one indexed late for the minute before it, then never alerts. With 6 minutes the run at T+5
+  or T+6 still covers it. The price: a dead letter from the end of one burst can show up again in the next alert.
+  For a DLQ, a repeat beats a miss.
+- **Verified:** `demo broken` → 4 DeadLettered events → the alert fired once (Triggered Alerts, over REST). After
+  the commit-9 change, a REST `saved/searches/_reload` and the search's settings read back `-6m` and `5m`, with no
+  `local/` written; it hasn't been fired again with the new window.
+- **Simplification:** no alert action (email, PagerDuty, ticket). Production would route it to the on-call rota.
+
+### Dashboard (Dashboard Studio, variation a)
+- **What:** `txnwatch_overview` (the app's default view): a global time range and a TraceId box; three KPI singles
+  (processed, alerts, dead-lettered); alerts per rule over time; dead letters by reason; warnings and errors per
+  program; redeliveries skipped; outage pauses and resumes; and "follow one transaction", which runs the saved
+  search with the TraceId from the box. One XML file wrapping a JSON definition, grid layout.
+- **Verified:** all 9 panel queries run without errors over REST, and the outage and redelivery panels were
+  populated (an 18 s PostgreSQL stop; 16 redeliveries after a hard kill). **Not checked visually in a browser.**
+- 120 `Delivered` and 120 `Processed` events from before the M3 event renames are in the index; the dashboard
+  counts the new names only.
+
+---
+
+## Logging: Serilog → Splunk HEC
+
+### HEC vs Universal Forwarder vs the OpenTelemetry Collector
+- **What:** the apps post their logs straight to HEC with `Serilog.Sinks.Splunk` 5.2.0.
+- **The three ways in:**
+  - **HEC from the app** (built): no agent, no log files; the app holds its unsent events in memory. Simplest, and
+    it shows every moving part.
+  - **Universal Forwarder** (Splunk's agent, like Seq Forwarder): the app writes JSON lines to a file, and the
+    forwarder tails it, with its own on-disk queue and acknowledged delivery. Robust, but a file per app, rotation,
+    and an agent per host.
+  - **Splunk Distribution of the OpenTelemetry Collector** with the `splunk_hec` exporter and a persistent (on-disk)
+    queue: the production answer for containers. The app speaks OTLP to a local collector (a sidecar or node agent),
+    which survives a Splunk outage on disk and sends logs, traces and metrics. **Not built** (M5/M6 territory).
+- **Why HEC here:** the point of M3 is to understand the pieces: batching, what's lost when Splunk is down, the
+  token, TLS. A forwarder or collector would hide exactly those.
+
+### The sink: Serilog 4's batching, configured in code
+- **What:** `EventCollectorSink` has a public constructor (gate G6: `splunkHost, token, uriPath, ITextFormatter,
+  HttpMessageHandler`), so `SplunkLogging.TxnWatchSplunk` builds it and wraps it with
+  `WriteTo.Sink(sink, new BatchingOptions { … })`, which gives full control, `RetryTimeLimit` included:
+
+  | Setting (`Splunk:`) | Value | Meaning |
+  |---|---|---|
+  | `QueueLimit` | 10,000 | events held in memory while Splunk is slow or down |
+  | `BatchSizeLimit` | 100 | events per HTTP request |
+  | `BufferingTimeLimit` | 2 s | a partial batch goes out after this |
+  | `RetryTimeLimit` | 10 min | a failing batch is retried with backoff (5 s doubling to 1 min) until this, then dropped |
+  | `RequestTimeout` | 10 s | one HEC request, answer included; then it's a failed batch. At most 100 s (commit 9, [below](#a-hung-hec-cant-hold-the-shutdown-splunkrequesttimeout)) |
+
+  The HTTP handler is a `SocketsHttpHandler` with `ConnectTimeout = 5 s` (a stopped Splunk shouldn't hold a batch
+  for the OS's connect timeout) and the CA chain policy above, wrapped in a `RequestTimeoutHandler`. Since commit 9
+  the batching sink sits in a sub-logger that masks account ids itself ([why](#account-ids-are-masked-before-any-sink-sees-them)).
+- **How Serilog 4 batching works** (read from its source): the sink's `Emit` does a `TryWrite` into a bounded channel
+  and returns at once; a background task takes batches out and calls the HEC sink. When the channel is full,
+  **the newest event is refused, silently** (oldest-first isn't supported). After 10 dropped batches in a row the
+  whole queue is dropped. Every failure goes to `SelfLog`. On `Log.CloseAndFlushAsync()` it sends what's queued,
+  once; if that fails, those events are gone.
+- HEC answers 400/403/405 (bad request, bad token, wrong endpoint) mean the batch can never succeed, so the sink
+  drops it at once (SelfLog). Anything else (connection refused, 503) throws, and the batch is retried.
+
+### What is lost when Splunk is down (measured)
+Stream at 5 msg/s with the monitor running, `docker compose stop splunk`, wait, `docker compose start splunk`.
+
+- **Run A, 2-minute outage, defaults (RetryTimeLimit 10 min): nothing lost.** 1,591 of 1,591 TransactionProduced and
+  1,591 TransactionProcessed reached Splunk; PostgreSQL has 1,591 rows for the window. Index lag
+  (`_indextime − _time`): max 220.5 s, average 72.6 s: the backlog arrived when Splunk came back. Both programs kept
+  the rate and their consoles kept going. Splunk was healthy about 2 minutes after `start`.
+- **Run B, 3-minute outage, `--Splunk:RetryTimeLimit 00:01:00`: the drop path.**
+  - **Monitor: 403 of 1,054 events lost (38 %).** All of them were logged in the *first ~80 s* of the outage
+    (20:17:08–20:18:30). Events logged later waited in the queue and arrived after Splunk came back. So batches that
+    exhaust `RetryTimeLimit` are dropped, and later batches survive. The loss is the start of an outage, not the end.
+  - **Generator: 934 of 1,054 lost (89 %).** It was stopped (Ctrl+C) while Splunk was still down, and **shutdown
+    doesn't wait for Splunk**: everything still queued at exit was gone. Only the 120 events from before the outage
+    arrived.
+  - Shutdown with Splunk down took under 7 s: no hang.
+  - SelfLog: at most one `[Splunk logging]` line per minute per program, with "(N similar messages suppressed)".
+- **What that means:** measured, a 2-minute outage with the defaults lost nothing (run A). By configuration, nothing
+  is dropped while each batch is younger than `RetryTimeLimit` (10 minutes) and fewer than 10,000 events are queued,
+  as long as the process keeps running; outages between 2 and 10 minutes weren't measured with the defaults (run B
+  shows the same mechanism with a 1-minute limit). A longer outage loses its oldest events; a process that stops or
+  crashes during an outage loses its whole queue.
+- **Simplification:** the buffer is in memory only. Production puts a persistent queue between the app and Splunk
+  (the OpenTelemetry Collector's file-backed queue, or a forwarder reading a local file), so a restart or a long
+  outage doesn't lose logs. For an AML system the audit trail of record is the database and Kafka, not the logs,
+  which is why logs may be lost but must never slow processing (next entry).
+
+### Logging must never slow the monitor: the run A slowdown, investigated
+- **The question:** in run A the monitor fell behind while Splunk restarted, by up to **45 s** (created → stored,
+  per row; the per-minute counts first suggested about 25 s), while the generator kept its rate. CPU contention from
+  Splunk starting, or the Splunk sink slowing the monitor? The rule is that logging must never slow it.
+- **Answer: neither. A disk stall.** The monitor's pace is one PostgreSQL commit per message, so a slow commit is a
+  slow monitor. Its commits stalled because the disk the whole Docker VM shares (`docker_data.vhdx` on S:, the same
+  NVMe drive as C:) was saturated by Splunk repairing its indexes after an unclean stop.
+- **How it was measured:** three controlled trials with the same stream (5 msg/s) and the same 2-minute Splunk
+  outage, with probes every second: pgbench at 10 commits/s against a scratch database (inside the PostgreSQL
+  container and from the host), the VM's `/proc/stat` and `/proc/diskstats`, Windows CPU and disk counters,
+  `docker stats`, and an HEC health probe every 2 s. The monitor's lag comes from PostgreSQL itself
+  (`processed_at − occurred_at` per row, in 5-second buckets). Run A and an accidental fourth case (a `docker
+  compose up -d` that recreated Splunk) had no probes, but Splunk's own `_introspection` index records disk I/O every
+  minute.
+
+  | Case | Sinks | Stop | Next start | Splunk CPU at start | Worst PostgreSQL commit | Monitor lag, max |
+  |---|---|---|---|---|---|---|
+  | Run A (step 7) | on | killed after 10 s (137) | dirty | not probed | not probed; Splunk's IOStats: disk wait 729 ms, 95 % busy | **45 s** |
+  | Trial 1 | **off** | killed (137) | dirty | 1,024 % (host 96 %) | 1.9 s | 1.6 s |
+  | Trial 2 | on | killed (137), during a build | dirty | 1,040 % | 31 s, during the stop | **30 s**, during the stop |
+  | `up -d` recreate | on | killed after **1 s** | dirty | not probed | not probed; IOStats: 1,008 ms, 90 % busy | **52 s** |
+  | Trial 3 | on | clean (`stop_grace_period: 2m`) | clean | 841 % (host 90 %) | 1.9 s, unrelated (Splunk at 11 % CPU) | 1.2 s |
+
+- **Not CPU:** at every start, Splunk peaked at 8–10 cores (841–1,040 %, the host at 90–96 %), and the monitor's
+  lag in those same 5-second buckets was **0.0 s**.
+- **The lag follows commit latency:** in trial 2, commits inside the PostgreSQL container took up to 31 s (iowait
+  64 %), and the monitor's lag peaked at 30.3 s in the same bucket; pgbench from the host saw the same. Splunk was
+  shutting down then, not starting, and my build was writing to the same disk, which made that one worse.
+- **Dirty starts trigger the big ones:** run A's stall began at 03:14:25.6 UTC, the moment splunkd logged `Indexer
+  was started dirty`; the recreate's began at 04:31:10, 0.1 s after the same line. In both minutes Splunk's IOStats
+  show the Docker data disk at 0.7–1.0 s average wait and 90–95 % busy. A clean start (trial 3) wrote as much
+  (19.9 MB/s) at **6 ms** average wait.
+- **Not proven:** why only some dirty starts storm. Four others (03:21, 03:40, 04:03, 04:14) stayed at 4–6 ms. The
+  two that stormed came after 2 hours of uptime and after a kill 1 s into the shutdown; the hypothesis is that the
+  repair grows with how much of the shutdown the kill cut off.
+- **Not the sink:** trial 1, with both sinks off, shows the same pattern. A logging call never waits for HEC: 5,000
+  calls take milliseconds with an HEC endpoint that hangs or refuses (`SplunkSinkNeverBlocksTests`). HEC itself never hung
+  during a restart: the probe got connection resets (curl exit 35: the container up, splunkd not listening) or
+  refusals (exit 7: container stopped), always within 2 s.
+- **What changed (commit 9):** a 2-minute [`stop_grace_period`](#stopping-splunk-stop_grace_period-2m), so Splunk
+  shuts down cleanly and the next start isn't dirty (trial 3); and a [per-request timeout on the
+  sink](#a-hung-hec-cant-hold-the-shutdown-splunkrequesttimeout), because testing it for this found a real hang: an
+  HEC endpoint that accepts TLS and never answers held the shutdown flush for more than 60 s.
+- **Production:** the database doesn't share a disk with a log indexer (a managed PostgreSQL has its own I/O
+  budget). The monitor commits once per message, so its throughput is 1 / commit latency; committing a batch per
+  poll would make it far less sensitive (not built). The generator's acks slowed too in run A (up to 2.9 s): Kafka
+  sits on the same disk.
+
+### A hung HEC can't hold the shutdown: `Splunk:RequestTimeout`
+- **Found while testing the sink for the slowdown:** `SplunkSinkNeverBlocksTests` points the real wiring at an HEC
+  endpoint that accepts TCP and never answers TLS, one that completes TLS and never answers HTTP, and a port where
+  nothing listens. Logging calls never waited (5,000 calls in milliseconds in every case). But the shutdown flush
+  did: `Log.CloseAndFlushAsync()` waits for the batch in flight and then tries the rest once, and each attempt waited
+  as long as the HTTP stack let it. Measured: **10.0 s** for the TLS hang (two 5 s connect timeouts, since the
+  connect timeout covers the TLS handshake) and **more than 60 s** for the HTTP hang (HttpClient's default timeout
+  is 100 s, and the sink's `HttpClient` is created inside `Serilog.Sinks.Splunk`, so TxnWatch can't set it).
+  A hung splunkd, or a load balancer whose backend is gone, looks exactly like that.
+- **Fix (commit 9):** `RequestTimeoutHandler`, a `DelegatingHandler` between the sink's `HttpClient` and the TLS
+  handler: every request, response body included, gets `Splunk:RequestTimeout` (10 s), and the connect timeout is
+  capped to it. A request that runs out of time throws `TimeoutException`: an ordinary failed batch, retried with
+  backoff, or dropped at shutdown. A cancellation the caller asked for stays a cancellation. The body is read
+  inside the deadline because HttpClient would otherwise read it later under its own 100 s.
+- **Measured after:** shutdown with either hang takes 2 × `RequestTimeout` (2.0 s with the tests' 1 s), so at most
+  about 20 s with the default. That delays only the process exit: `CloseAndFlushAsync` runs in `Program`'s
+  `finally`, after the host has stopped, so the monitor has already committed its offsets and left the group. The
+  test class went from 285 s to about 10 s.
+- **Why 10 s:** HEC answers in milliseconds; 10 s leaves room for a slow indexer without making a timed-out batch
+  that Splunk did index likely (it would be sent again: a duplicate, since there's no HEC ack).
+- **At most 100 s (agent C's review):** `Check` turns the sink off, with a reason, above 100 s. Beyond that the
+  sink's own `HttpClient` times out first, so a longer value would only look configured; and a huge one (about 50
+  days and more) makes `CancelAfter` throw on every request, which would have silently failed every batch although
+  the startup line said "on".
+- **The handler's failure paths (agent C's review):** the response is disposed on every failure, not only on a
+  timeout (a connection that breaks while the body is read surfaces as `HttpRequestException`, and the response is
+  disposed); the `TimeoutException` keeps the cancellation as its inner exception; and its message names scheme,
+  host and port, never user info. Each has a test.
+
+### No HEC indexer acknowledgement
+- **What:** the token has `useACK=0`. With acknowledgement on, every HEC post returns an ack id, and the client must
+  poll `/services/collector/ack` until Splunk confirms the events were written to disk, then resend what wasn't.
+- **Why not:** `Serilog.Sinks.Splunk` doesn't implement the ack protocol. Without it, "HTTP 200" means "received by
+  the HEC endpoint", and an indexer crash right after could still lose those events. Accepted here; a forwarder or
+  the OTel collector's exporter handles acks for you.
+
+### `Splunk` settings: decided once, never throw
+- **What:** `SplunkSinkSettings.FromConfiguration` reads the `Splunk` section at startup and either turns the sink
+  on (one line: `Splunk logging on: https://127.0.0.1:8088, index txnwatch, TLS trusting the dev CA only`, EventId
+  9000) or off with the reason (`Splunk logging off: …`, 9001; Information when there's simply no Url, Warning when
+  something is configured but wrong). Reasons: no Url, a Url that isn't absolute or isn't https (the token travels in
+  a header), no token, an empty index or sourcetype, non-positive limits, a `RequestTimeout` above 100 s, a CA file that's missing or not a
+  certificate or can't be read, a relative CA path without an absolute content root, or a section that doesn't bind.
+- **Why:** logging must never be the reason an AML monitor doesn't start. A missing token on a new machine means
+  console logs and one warning, not a crash.
+- **The "on" line shows scheme, host, port and path only (commit 9):** it used to print the configured string as
+  is, so a `https://user:password@host` Url would have put a password on the console and into Splunk.
+- The base `appsettings.json` has no Url, so Splunk is off by default; `appsettings.Development.json` sets
+  `https://127.0.0.1:8088` and `TrustedCaFile` `../../docker/splunk/certs/txnwatch-dev-ca.pem`, resolved from the
+  content root. A unit test checks that no appsettings file contains `Splunk:Token`.
+- **Fixed in commit 9:** `Check` resolved the CA path with `Path.GetFullPath(file, contentRoot)`, which **throws**
+  when the content root isn't fully qualified, even for an absolute CA path, and so do paths with a character no path
+  may hold. The hosts always pass an absolute content root, so it never happened at run time, but it broke the
+  "never throws" promise. Now an absolute CA path is used as it is, a relative one is resolved only against an
+  absolute content root, and anything else is an "off" reason; an unreadable CA file (I/O or access denied) is one
+  too. Tests cover each case.
+
+### The dev token lives in user-secrets
+- **What:** both apps share `<UserSecretsId>txnwatch-dev</UserSecretsId>`, and
+  `scripts/Set-SplunkDevSecrets.ps1` copies `SPLUNK_HEC_TOKEN` from `.env` into it (as JSON on stdin, so the token
+  isn't on a command line; the script never prints it). In Development, `Host.CreateApplicationBuilder` reads user
+  secrets as configuration. Anywhere else, the environment variable `Splunk__Token`.
+- **Where the file is:** `%APPDATA%\Microsoft\UserSecrets\txnwatch-dev\secrets.json`, in the Windows profile on C:,
+  a few bytes, outside the repo. User-secrets is plain text, not encryption: it only keeps secrets out of the source
+  tree.
+- **Production:** Azure Key Vault, read with the app's managed identity (M5, plan): no token on disk or in config.
+
+### Rate-limited SelfLog
+- **What:** Serilog's `SelfLog` (where a sink reports its own failures) is off by default, so a broken Splunk
+  connection would be silent. `RateLimitedSelfLog` turns it on with one line on stderr, prefixed `[Splunk logging]`,
+  first line of the message only, account ids masked, **at most once per 60 s**; the next line says how many were
+  suppressed. Unit-tested with a fake clock.
+- **Why:** turned on as-is, it prints a full stack trace every few seconds for as long as Splunk is down, which
+  buries the app's own console output. Verified in run B: at most one line a minute per program.
+
+### The event schema: HEC envelope, EventName, no template
+- **What:** `HecEventFormatter` is an explicit contract, pinned by a golden-file test like the Kafka message:
+  ```
+  {"time":1796516941.123,"host":"…","source":"txnwatch-monitor","sourcetype":"txnwatch:log","index":"txnwatch",
+   "fields":{"service":"txnwatch-monitor","environment":"Development"},
+   "event":{"Level":"Information","EventId":3301,"EventName":"AlertRaised","Message":"…","TraceId":"…",
+            "SpanId":"…","SourceContext":"…","Exception":"…", …every other property…}}
+  ```
+- **EventName** is MEL's `EventId.Name`, which `[LoggerMessage]` sets to the method name. It identifies the event
+  type, so searches say `EventName=AlertRaised`, not a text match on the message.
+- **Not sent:** the message *template* (EventName already identifies the event, and every byte counts against a
+  licence paid by volume) and `MessageContext` (the console's suffix; the same facts are separate properties).
+- `Message` is rendered with `{Message:l}`, not `:lj`: `:j` renders non-string values as JSON, so a Guid showed up
+  in quotes inside the text. Found in the commit-4 live run.
+- **EventIds are the stable contract; names changed in M3** so a journey reads well in Splunk: `Delivered` →
+  `TransactionProduced` (2000), `Processed` → `TransactionProcessed` (3300), `OutageStarted` → `OutagePaused` (3500),
+  `OutageEnded` → `OutageResumed` (3502). `TransactionProcessed` is now logged *before* the `AlertRaised` lines, so a
+  journey ends with the alert. A unit test checks EventIds are unique per class and the names the app's searches use
+  exist.
+- The generator's `TransactionProduced` message text still says "Delivered {TransactionId} for …": that is what
+  happened (the broker acknowledged it), and the searches use EventName, never the text.
+
+### Account ids are masked before any sink sees them
+- **What:** `AccountIdMaskingEnricher`, added to the root logger, so it runs before every sink (console and Splunk):
+  1. A property named `AccountId`, in any casing (commit 9: `{accountId}` too), at any depth (structures, sequences,
+     dictionaries) → `****` + the last 4.
+  2. A safety net: any account-id-shaped substring (`ACC-\d{6,}`, `DEMO-` or `INJ-` + 10 hex) in any string
+     property → masked. That catches the parser's `Key 'X' differs from accountId 'Y'` inside `{Error}`, and the
+     monitor's console suffix.
+  The HEC formatter masks the rendered message and the exception text once more.
+- **Proven:** through the real MEL → Serilog pipeline, including `BeginScope` (gate G8), with a control test showing
+  the raw id would leak without the enricher. A drift test generates ids with the generator's own code and checks
+  the pattern matches them. In Splunk, the masking check returns 0, and the positive control finds 320 masked
+  values across 127 accounts.
+- **The Splunk sink doesn't depend on the caller (commit 9, agent C's review):** the formatter masks only the
+  message and the exception, so a host that forgot the root enricher would have sent raw ids in the properties.
+  `TxnWatchSplunk` now puts the HEC sink in a sub-logger with its own enricher:
+  `WriteTo.Logger(lc => lc.MinimumLevel.Verbose().Enrich.With<AccountIdMaskingEnricher>().WriteTo.Sink(…))`.
+  Serilog gives a sub-logger a copy of each event, so the console still needs (and both Programs keep) the root
+  enricher, and masking twice changes nothing. `Verbose` because a sub-logger's own minimum level defaults to
+  Information; the root logger's level has already decided. `HecTlsAndMaskingTests` proves it on the wire: no root
+  enricher, a local HTTPS endpoint, and no raw id in what arrives, the Debug event included.
+- **Kept real:** the Kafka key, the DLQ record and the database: they are the system of record. The demo's printed
+  table (a dev tool's output, not a log) shows full ids so you can search Kafka UI with them.
+- **Masking vs tokenization:** last-4 isn't unique (`ACC-000042` and `ACC-100042` both become `****0042`), so you
+  can't reliably join log lines by masked account. Production would log a **keyed hash** (HMAC with a secret from a
+  vault: stable per account, not reversible without the key) or a token from a tokenization service, and keep
+  last-4 for humans.
+- **Simplification:** console exception text isn't masked (our code puts no ids into exceptions; Splunk's copy is
+  masked). The pattern knows only the formats the generator issues (`ACC-`, `DEMO-`, `INJ-`): real account numbers
+  need their own pattern, and an id in another format inside free text that isn't named `AccountId` isn't caught.
+
+### Log volume and the licence: Debug vs Information (measured)
+- **Measured** over 4 minutes of the stream at 5 msg/s (1,200 messages), as `len(_raw)` by index time, and checked
+  against Splunk's own `license_usage.log` for the same minutes (978,259 vs 994,059 bytes, within 2 %):
+
+  | Level setting | What's sent | Bytes | Per day at 5 msg/s | Of 500 MB/day |
+  |---|---|---|---|---|
+  | **Debug** for `TxnWatch` (Development) | 2 events per message: `TransactionProduced` (436 B) + `TransactionProcessed` (354 B), plus the Information lines | 791 B per message | **~352 MB** | 67 % |
+  | **Information** and above (production config) | stats every 10 s per program, alerts, dead letters, outages, rebalances | ~7 KB a minute | **~10 MB** | 2 % |
+
+- **So:** a full day of the Development stream fits under the trial's quota but uses two-thirds of it, and at
+  `--Generator:MessagesPerSecond 20` it would pass 500 MB in about 8 hours (~1.4 GB/day).
+- **Why keep the per-transaction events at Debug (decided in the plan):** locally, the full journey of every
+  transaction is in Splunk. In production only Information and above is sent: alerts and dead letters still carry
+  their TraceId (`AlertRaised`, `DeadLettered`), so the transactions that matter can still be followed; a normal
+  transaction's journey can't. At a bank's volume, per-transaction logs belong in a cheaper store, or sampled.
+- The quota is 524,288,000 bytes a day, counted at index time on Splunk's clock (UTC, so the day resets at 17:00
+  MST). The per-event bytes are also why the schema sends no template and no `MessageContext` (below).
+- **Measured usage:** 2.3 MB on the first day of the build; **10.3 MB on 2026-12-06 (UTC)**, the day of the outage
+  runs and the slowdown trials, all in `txnwatch`. No licence warnings (`/services/licenser/messages` empty).
+
+---
+
+## Tracing: one TraceId end to end
+
+### A real `Activity` per transaction, propagated as W3C `traceparent`
+- **What:** the generator starts an activity `publish transactions` (kind Producer) per transaction; its context goes
+  into the Kafka headers as `traceparent` through `DistributedContextPropagator.Current` (the BCL's W3C propagator,
+  the one HttpClient and ASP.NET Core use). The monitor extracts it (`TraceContext.TryExtract`: last `traceparent` +
+  `tracestate`, `ActivityContext.TryParse(…, isRemote: true)`) and starts `process transactions` (kind Consumer)
+  with it as the parent. So the monitor's `Activity.Current.TraceId` is the generator's, and its parent span is the
+  producer's span.
+- **Where the TraceId ends up:** every log line in both apps (Serilog takes `TraceId`/`SpanId` from
+  `Activity.Current`), the demo's printout, the DLQ record (it keeps the original headers byte for byte), and the
+  database (`transactions.trace_id`, `alerts.trace_id`).
+- **MassTransit comparison:** MassTransit propagates the trace context through its own headers for you, and its
+  OpenTelemetry instrumentation creates the send/receive spans. With raw Confluent.Kafka nothing does: the producer
+  writes the header, the consumer reads it and creates its own span. (`Confluent.Kafka` has no built-in
+  instrumentation; OpenTelemetry has a contrib package, not used here.)
+- Tags follow the OpenTelemetry messaging conventions: system, destination, partition, offset, and the consumer
+  group. **Never the key**: it's an account id.
+
+### Nobody listening = no Activity
+- **What:** `ActivitySource.StartActivity` returns **null** when no listener wants that source: no Activity, no
+  TraceId, nothing to inject. The OpenTelemetry SDK is such a listener; this repo has no span exporter yet, so
+  `TxnWatchTracing.EnsureListening()` registers one `ActivityListener` with `AllDataAndRecorded`, which also keeps the
+  W3C sampled flag (`-01`) on the header. Called from the shared registrations (`AddGeneratorCore`, `AddMonitor`),
+  so the integration tests get the same behaviour.
+- **Simplification:** spans exist in memory and give logs their TraceId, but they are not exported anywhere (no
+  APM/Splunk Observability, no Jaeger). Adding the OpenTelemetry SDK with an OTLP exporter would export them with no
+  change to the instrumentation.
+
+### The producer span ends in the delivery callback
+- **What:** `EnqueueAsync` starts the activity, injects it, and calls `Produce` with a delivery handler that captures
+  it. The handler runs later on librdkafka's poll thread, where `Activity.Current` is empty: it makes the activity
+  current, logs `TransactionProduced` (partition, offset), and stops it. So the span is produce → broker ack, what
+  OpenTelemetry calls a producer span.
+- **Why `Activity.Current = null` first:** `Activity.Current` is an `AsyncLocal`. An async method's changes don't flow
+  back to its caller, which is why the stream loop can't leak one transaction's activity into the next; but within
+  the method, `StartActivity` would make the new activity a *child* of whatever is current. Clearing it forces a new
+  root per transaction (it has no upstream caller).
+- The demo awaits each produce (`ProduceAndConfirmAsync`) and prints a TraceId column, marking the transaction that
+  completes a trigger scenario `<- alert`.
+
+### One span per attempt in the monitor
+- Every attempt (a retry, an outage retry) gets its own `process` span under the same trace. Verified:
+  `broken-overflow` shows 3 SpanIds in one trace (3 attempts, then the DLQ).
+- No `traceparent`, or a garbled one → a new root trace, a Debug `TraceContextMissing` (3305), and that TraceId is
+  still logged and stored.
+- **One source:** `MessageLogScope` no longer carries a `TraceId` property. Serilog's TraceId comes from the
+  activity; the console suffix reads `Activity.Current` too. M2's `TraceParent.TryGetTraceId` is deleted.
+
+### `trace_id` columns (migration `AddTraceIds`)
+- **What:** nullable `trace_id varchar(32)` on `transactions` and `alerts`, filled from the processing activity
+  (`MessageSource` → the INSERT, `AlertRow.From(alert, now, traceId)`).
+- **Not part of the redelivery comparison:** a re-publish of the same transaction may carry a new trace, so the
+  first one is kept.
+- **No index:** the lookup goes alert → trace_id → Splunk. Finding the alert for a trace is Splunk's job.
+- Old rows stay null. Verified: 3,862 rows with a trace_id, all distinct (one trace per message), 1,601 older rows
+  null; each alert's trace_id is the trigger message's `traceparent` TraceId (integration test).
+
+---
+
+## Splunk cheat sheet
+
+Every query starts from `index=txnwatch`. SPL is a pipeline: each `|` passes the results of the command before it
+to the next, like LINQ. Run them in Search & Reporting or the TxnWatch app's Search, with a time range.
+
+1. **Follow a trace.** `index=txnwatch TraceId="<id>" | sort 0 _time | table _time service EventName Level Message`
+   Finds every event with that TraceId; `sort 0 _time` sorts by time (`0` = no 10,000-row limit); `table` keeps
+   those columns. Saved as `| savedsearch "TxnWatch - follow a trace" trace_id=<id>`.
+2. **Who logs how much.** `index=txnwatch | stats count by service` `stats` groups and counts, like `GroupBy` +
+   `Count()`.
+3. **The same, from the index alone.** `| tstats count where index=txnwatch by service` `tstats` reads indexed fields
+   only (here `service`), without opening any event, so it's fast over months of data. It can't see search-time
+   fields like EventName.
+4. **Alerts per rule.** `index=txnwatch EventName=AlertRaised | stats count by RuleId | sort - count` `sort - count`
+   sorts descending.
+5. **Alerts over time.** `index=txnwatch EventName=AlertRaised | timechart span=1h count by RuleId` `timechart`
+   buckets by time and makes one column per rule: the chart on the dashboard.
+6. **Dead letters by reason.** `index=txnwatch EventName=DeadLettered | stats count values(TraceId) as traces by
+   ErrorType` `values()` lists the distinct TraceIds per reason, ready to paste into query 1.
+7. **Errors by program.** `index=txnwatch Level IN (Warning, Error, Fatal) | stats count by service, Level` `IN` is
+   a shorthand for several `OR`s.
+8. **Redeliveries and outages.** `index=txnwatch EventName IN (AlreadyProcessed, OutagePaused, OutageResumed) |
+   timechart span=1m count by EventName` When were messages redelivered, and when did the monitor pause?
+9. **The masking check.** `index=txnwatch | regex _raw="(ACC-\d{6}|DEMO-[0-9A-F]{10}|INJ-[0-9A-F]{10})" | stats
+   count` `regex` keeps only events whose raw text matches; the right answer is 0. `_raw` is the event exactly as
+   indexed.
+10. **Volume and licence.** `index=txnwatch | eval bytes=len(_raw) | stats count avg(bytes) sum(bytes) by service,
+    EventName` and `index=_internal source=*license_usage.log type=Usage | stats sum(b) as bytes by idx`
+    `eval` computes a field per event; `len(_raw)` is roughly what the licence counts. The second reads Splunk's own
+    licence log (`idx` = index, `b` = bytes).
+- **Bonus, produce → process latency per transaction.** `index=txnwatch EventName IN (TransactionProduced,
+  TransactionProcessed) | stats range(_time) as seconds count by TraceId | where count=2 | stats avg(seconds)
+  max(seconds) perc95(seconds)` `range()` is max − min of `_time` within each trace.
+
+All eleven were run against this index on 2026-12-06 and return what's described. The bonus over everything so far:
+average 1.9 s, 95th percentile 16 s, maximum 52.2 s: the stalls from the [slowdown
+investigation](#logging-must-never-slow-the-monitor-the-run-a-slowdown-investigated); the steady state is about 20 ms.
+
 ---
 
 ## Tests and CI
 
-- **Size, counted honestly:** **247 test methods** (240 unit, 7 integration). Some are xUnit theories that run once
-  per input, so they expand to **1,000 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
-  through the scenario builder; the case count mostly measures seeds, not separate behaviours.
+- **Size, counted honestly:** **361 test methods** (352 unit, 9 integration). Some are xUnit theories that run once
+  per input, so they expand to **1,206 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
+  through the scenario builder; the case count mostly measures seeds, not separate behaviours. M2 ended at 247
+  methods / 1,000 cases; M3 added 114 methods / 206 cases, most of them under `Observability/` (agent B, and
+  commit 9's fixes and agent C's review).
 
   | Test class | Methods | Cases | What it covers |
   |---|---:|---:|---|
@@ -1075,7 +1727,8 @@ Every failure is one of three things: transient (retry soon), the environment (w
   | **Contract and Kafka plumbing** | | | |
   | `TransactionEventContractTests` | 7 | 16 | golden file byte for byte and read back; `0.3` stays `0.3`; amount digits and scale round-trip (3); unknown fields ignored; offsets normalised to UTC; 8 invalid messages rejected |
   | `SchemaVersionPeekTests` | 2 | 14 | finds the top-level `schemaVersion` even in a renamed v2 shape or a message truncated after it; a nested one, a string or fraction, or broken JSON before it give "not found" |
-  | `TraceParentTests`, `HeaderExtensionsTests` | 6 | 11 | W3C `traceparent` format and parsing; header helpers |
+  | `TraceContextTests` | 11 | 15 | `traceparent` inject → extract gives back the activity's context; no activity → no header; missing or garbled → false; repeated headers: the last one wins, whether it's the valid one or not; `tracestate` travels too |
+  | `HeaderExtensionsTests` | 3 | 3 | `GetLastString`: a repeated header gives the last value; missing header or no headers → null |
   | **Monitor** | | | |
   | `MessageParserTests` | 10 | 29 | the classification table: empty body, truncated JSON, unsupported `schemaVersion`, Domain violations, more than 2 decimals (by value: `9999.990` passes), key ≠ `accountId`, missing key; the generator's output round-trips |
   | `MonitorTransactionMapperTests` | 5 | 11 | every wire enum member maps to a Domain member; every field is copied |
@@ -1086,18 +1739,32 @@ Every failure is one of three things: transient (retry soon), the environment (w
   | `MonitorConsumerTests` | 14 | 20 | consumer configuration per protocol (no client-side group settings with KIP-848; cooperative-sticky and session timeout with Classic; static membership; manual offset store, commit every 5 s); only settled outcomes store an offset; log formats, one line even when PostgreSQL adds a DETAIL; counters |
   | `MonitorOptionsValidatorTests` | 17 | 26 | every monitor setting's limits, each failure naming the setting |
   | `DatabaseOptionsValidatorTests` | 3 | 5 | connection string required and parseable; the error never echoes the password |
-  | `MonitorModelTests` | 6 | 13 | snake_case names everywhere; `numeric(18,2)`; enums as strings; one alert per transaction and rule; migrations match the model |
+  | `MonitorModelTests` | 7 | 14 | snake_case names everywhere; `numeric(18,2)`; enums as strings; one alert per transaction and rule; the `trace_id` columns; migrations match the model |
   | `AppSettingsTests` | 3 | 3 | the high-risk list is the same in both apps; the monitor's appsettings bind and validate; no connection string in the base appsettings |
   | `ReportBuilderTests` | 17 | 20 | every check passes on healthy input and fails on its own failure (a duplicate alert, a missed or doubled batch, the wrong rule, an alert on a near-miss, a committed message missing everywhere); lag; DLQ duplicates count once; the printout |
   | `ReportDataSourceTests` | 3 | 3 | a partition the group never committed on is `none` with lag from the low watermark; a committed offset of 0 stays 0 |
   | `MonitorCommandLineTests` | 5 | 6 | `report` vs the monitor; host overrides; unexpected words |
-  | **Unit total** | **240** | **993** | |
+  | **Observability and tracing (M3)** | | | |
+  | `AccountIdMaskingTests` | 22 | 71 | last 4 for a property named `AccountId` (any casing, commit 9) at any depth (structures, sequences, dictionary values), scalar or not; the pattern safety net for ids inside other text and dictionary keys; every id format the generator issues matches the pattern; nothing to mask → the same instance; the enricher through the real MEL → Serilog pipeline, scopes included (gate G8), with a control test that leaks without it |
+  | `HecEventFormatterTests` | 12 | 12 | the HEC envelope byte for byte against a golden file; one JSON document per event; metadata and indexed fields; epoch seconds with milliseconds; EventName, EventId, TraceId, SpanId; no `MessageContext`, no template; no JSON quotes around a Guid in the message; property types kept; message and exception masked again |
+  | `SplunkSinkSettingsTests` | 20 | 43 | on or off with a reason, never an exception: no Url (off, not a warning), not absolute, not https, no token, empty index or sourcetype, non-positive limits (`RequestTimeout` included), a `RequestTimeout` above 100 s, values that don't bind, a CA file that's missing or not a certificate; an absolute CA path whatever the content root, a relative one without an absolute content root, a path no file system accepts (commit 9); defaults and overrides bind |
+  | `SplunkSinkNeverBlocksTests` | 3 | 5 | the real wiring against an HEC endpoint that hangs before TLS, one that hangs after it, and a closed port: 5,000 logging calls stay under 5 s in total and 2 s for the slowest (measured: milliseconds); shutdown with a hung endpoint ends within 2 × `RequestTimeout` + 3 s (commit 9) |
+  | `RequestTimeoutHandlerTests` | 8 | 10 | no answer → `TimeoutException` after the timeout, naming only the host (never user info), the cancellation as inner exception; a body that never ends is inside the timeout; a body that breaks is a failure and its response is disposed; the caller's own cancellation stays a cancellation; an answer in time comes back with its body read; timeouts not positive or above 100 s refused; the sink's handler wraps the TLS handler and caps its connect timeout (commit 9) |
+  | `HecTlsAndMaskingTests` | 3 | 3 | against a local HTTPS endpoint: the dev CA's certificate for 127.0.0.1 is accepted; the same CA's certificate for another host is refused (`RemoteCertificateNameMismatch`, though the chain builds); the Splunk sink masks account ids with no enricher on the root logger, Debug events included, and leaves other sinks' events alone (commit 9) |
+  | `CaChainPolicyTests` | 6 | 6 | an in-memory CA (gate G7): its leaf builds, an unrelated CA's doesn't, and the CA isn't trusted from the OS store either; `CustomRootTrust` with only that CA; no validation callback anywhere; the 5 s connect timeout |
+  | `RateLimitedSelfLogTests` | 6 | 6 | one line per interval with the prefix, first line only, masked; then how many were suppressed; the counter starts over (fake clock) |
+  | `AppSettingsSecretsTests` | 2 | 2 | no appsettings file in the repo holds a `Splunk:Token` |
+  | `LogEventIdTests` | 7 | 24 | per `[LoggerMessage]` class: EventIds and names unique, ids positive; the events the Splunk app searches for keep their name and id; the rebalance events exist |
+  | `SplunkAppDriftTests` | 4 | 4 | every `EventName=…` in the app's SPL is a `[LoggerMessage]` method; every `index=` is `txnwatch`; the dashboard covers the events the brief names |
+  | `TracingTests` | 10 | 10 | producer → consumer: one TraceId, the consumer span a child of the producer span; the sampled flag on the wire; no valid `traceparent` → a new root; Serilog's TraceId/SpanId come from the current activity (none without one); the message scope has no TraceId key; the console suffix |
+  | **Unit total** | **352** | **1,197** | |
   | **Integration (Testcontainers)** | | | |
-  | `KafkaRoundTripTests` | 1 | 1 | the generator's real producer against a real broker: one partition per account, production order, Java-compatible partitioning, the JSON round trip, both headers |
-  | `MonitorEndToEndTests` | 1 | 1 | the 8 scenarios and the 4 broken messages through the real monitor: exactly 4 alerts on the expected transactions and none on near-misses; each broken message in the DLQ once, with all 9 headers, its expected reason and attempt count, and its original bytes; report exit code 0 |
+  | `KafkaRoundTripTests` | 1 | 1 | the generator's real producer against a real broker: one partition per account, production order, Java-compatible partitioning, the JSON round trip, both headers; `traceparent` is W3C and sampled, with a new TraceId per transaction |
+  | `MonitorEndToEndTests` | 1 | 1 | the 8 scenarios and the 4 broken messages through the real monitor: exactly 4 alerts on the expected transactions and none on near-misses; each broken message in the DLQ once, with all 9 headers, its expected reason and attempt count, and its original bytes; report exit code 0. M3: every stored row has the TraceId its message carried, every alert its trigger's, and each DLQ record's `traceparent` leads back to the producer's trace |
   | `ReplayTests` | 3 | 3 | group reset to earliest → everything redelivered, nothing processed, rows and alert ids unchanged; the same transaction twice → `AlreadyProcessed`; the same id with a different amount → `Conflict`, stored row kept |
   | `DatabaseOutageTests` | 2 | 2 | PostgreSQL paused mid-stream → the monitor pauses, dead-letters nothing and commits nothing for 12 s; unpaused → all 60 transactions stored once, the 8 expected alerts, report exit code 0. And with two monitors: one leaves during the outage, the survivor keeps the moved partitions paused (newly assigned or rewound), then processes everything once |
-  | **Total** | **247** | **1,000** | |
+  | `SplunkEndToEndTests` | 2 | 2 | laptop only (`TXNWATCH_SPLUNK_E2E=1`, otherwise skipped): an event through the real pipeline (MEL → Serilog → masking → HEC over verified TLS) is found by a REST search within 60 s, with the indexed `service`, EventName, Level, the activity's TraceId and SpanId, and a masked account id; the token is refused for `index=main` (400, code 7) and accepted for `txnwatch` |
+  | **Total** | **361** | **1,206** | 2 of them skipped without the flag, as in CI |
 
 - **Unit test design (xUnit v3, plain `Assert`):**
   - Rule tests assert **literal** thresholds, deliberately not `AmlThresholds`. If someone edits a constant, the
@@ -1106,7 +1773,8 @@ Every failure is one of three things: transient (retry soon), the environment (w
   - The monitor's logic is unit-tested without infrastructure where it can be: parsing and classification,
     failure classification by SQLSTATE, DLQ headers, backoff bounds, consumer configuration, options validation,
     the EF model (names, types, keys, pending migrations), and the report's math.
-- **Integration tests (Testcontainers.Kafka and Testcontainers.PostgreSql 4.17; 7 tests, about 90 s):**
+- **Integration tests (Testcontainers.Kafka and Testcontainers.PostgreSql 4.17; 7 tests, about 2 minutes, plus the 2
+  Splunk tests):**
   - They run the **same images as docker-compose**: the tags are read from the `x-kafka-image` and `x-postgres-image`
     anchors in `docker-compose.yml`, which the test project copies next to its assembly. The two can't drift, and
     there's no second copy of an image on a tight disk.
@@ -1118,11 +1786,19 @@ Every failure is one of three things: transient (retry soon), the environment (w
   - Writing them found two races, both in the test code (sub-agent B): topics created but not yet visible in the
     broker's metadata (the monitor, by design, stops on a missing topic), and a partition with no committed offset
     counted as −1. Both fixed; every full run since has passed (B's last 3, and mine for the commit).
+- **The Splunk end-to-end tests use the running compose Splunk (a deliberate deviation from the brief, which asked
+  for a test container):** a second Splunk would need another ~2 GB of RAM on a 16 GB laptop that already runs
+  Kafka, Kafka UI, PostgreSQL and Splunk, and minutes to start. So the tests skip themselves unless
+  `TXNWATCH_SPLUNK_E2E=1` is set, take `SPLUNK_PASSWORD` and `SPLUNK_HEC_TOKEN` from the environment or else the repo's
+  `.env`, trust the dev CA in `docker/splunk/certs/`, and write a few events per run into `txnwatch` under `service=txnwatch-e2e-test`
+  (the dashboard and saved searches don't count them). Splunk has no image small enough for CI, which is the other
+  reason they don't run there.
 - **No FluentAssertions:** v8+ is commercially licensed. License hygiene matters at a bank, and plain asserts are enough.
 - **CI (`.github/workflows/ci.yml`):** on push to `main` and on PRs, on `ubuntu-latest` (free for public repos, Docker
   preinstalled, so the Testcontainers tests run too). It runs restore → build (Release) → test. Least-privilege
   `contents: read`. Actions are **pinned to commit SHAs** with the version in a comment: a tag can be moved to
-  malicious code, a SHA can't. Dependabot will keep them current in M7 (plan). CodeQL also waits for M7.
+  malicious code, a SHA can't. Dependabot will keep them current in M7 (plan). CodeQL also waits for M7. The Splunk
+  end-to-end tests report themselves skipped there.
 
 ---
 
@@ -1165,6 +1841,30 @@ Windows 11, Docker Desktop 29.5.3, SDK 10.0.404.
 | Report, sources down | wrong Kafka port → exit 2; wrong PostgreSQL port → exit 2; `report extra` → usage, exit 1 |
 | `dotnet test` | after the review fixes: 1,000 of 1,000 passed (993 unit cases, 7 integration tests; the integration suite took 88 s); build with 0 warnings |
 
+**Milestone 3**, on 2026-12-05 (MST; Splunk's clock says 2026-12-06 UTC), Splunk 10.6.2 on its trial licence:
+
+| Check | Result |
+|---|---|
+| `docker compose --profile splunk up -d` | `splunk` healthy, `splunk-certs` and `splunk-init` Exited (0); first start on new volumes 10.5 min, a restart about 2–3 min; plain `docker compose up -d` still starts only Kafka and PostgreSQL |
+| Ports | `Get-NetTCPConnection`: 8000, 8088 and 8089 on `127.0.0.1` only |
+| TLS | `curl.exe --cacert`: 8088 → 200, 8089 → 401 (no credentials), `ssl_verify_result` 0; without the CA, exit 60 |
+| Token | `btool` (as `-u splunk`): limited to `txnwatch`; `"index":"main"` → HTTP 400, code 7; `main` has 0 events |
+| Both programs in Splunk | `stats count by service`: generator and monitor, from the first run |
+| Follow a trace | `demo all`: 30 of 30 traces span both programs; the 4 alerts sit on the 4 TraceIds the demo marks `<- alert`; the saved search, given an alert's `trace_id` from PostgreSQL, returns TransactionProduced → TransactionProcessed → AlertRaised in time order |
+| `demo broken` | 4 `DeadLettered`, each with the producer's TraceId; `broken-overflow` shows 3 attempt spans in one trace; the DLQ alert fired once (Triggered Alerts, over REST) |
+| Dashboard | all 9 panel queries run without errors over REST; the outage (18 s PostgreSQL stop) and redelivery (16 after a hard kill) panels are populated. **Not checked visually in a browser** |
+| Masking | the masking check returns 0; positive control: 320 masked values across 127 accounts |
+| Splunk outage, run A (2 min, defaults) | 0 of 1,591 events lost per program; index lag max 220.5 s; both programs kept their rate |
+| Splunk outage, run B (3 min, `RetryTimeLimit` 1 min) | monitor: 403 of 1,054 lost, all from the first ~80 s; generator, stopped during the outage: 934 of 1,054 lost; shutdown under 7 s |
+| Monitor slowdown during Splunk restarts | 3 controlled trials plus Splunk's own I/O records: disk stalls after dirty starts, not CPU, not the sink ([entry](#logging-must-never-slow-the-monitor-the-run-a-slowdown-investigated)) |
+| `trace_id` in PostgreSQL | new rows and alerts carry the TraceId the demo printed; older rows stay null; at the end: 17,907 of 19,508 transactions and 187 of 221 alerts with a trace_id, all distinct |
+| Free licence (throwaway container) | HEC ingests; the DLQ search runs every minute but no alert fires; remote REST logins refused (401), so `splunk-init` can't provision under Free. Container and volume removed afterwards |
+| Cheat sheet | all 10 queries and the bonus run against the index |
+| Volume | 791 bytes per message at Debug (~352 MB a day at 5 msg/s); licence use for the whole of 2026-12-06 (UTC): 10,723,206 bytes (10.2 MiB) of the 500 MB quota, no licence messages |
+| RAM, everything running | Splunk 1.38 GiB / 2 GiB, Kafka 521 MiB, Kafka UI 360 MiB, PostgreSQL 53 MiB; monitor 99 MB and generator 59 MB working set. At the end of commit 9, minutes after a restart and during the test run: Splunk 1.67 GiB |
+| Review fixes (commit 9) | the CA key moved out of Splunk's mount (inside the container `/opt/txnwatch-certs` holds the two certificates only; same CA); the alert's 6-minute window read back over REST after a reload; telemetry off per `btool`; a trusted certificate for another host refused (`HecTlsAndMaskingTests`) |
+| `dotnet test` | end of M3 (commit 9), 1,206 cases: with `TXNWATCH_SPLUNK_E2E=1` and the compose Splunk, 1,206 passed; without it, 1,204 passed and the 2 Splunk tests skipped. An earlier full run failed once: `DatabaseOutageTests.PostgresPaused…` timed out after 90 s waiting for the monitor to report its pause (its database retries had started, then nothing for 90 s), while Splunk was starting and 1.6 GB of build output was being deleted on the same disk. The class passed alone right after (2 of 2), and so did both full runs above. Cause not established |
+
 ---
 
 ## Not built yet
@@ -1173,6 +1873,9 @@ Plans, in order. None of this exists in the repo today.
 - **Left over from M2, on purpose:** a DLQ replay tool; a backfill job that re-runs changed rules over stored
   transactions; persisted attempt counts (so a process-crashing message can't loop forever); re-evaluation on late
   arrivals; currency conversion; case management on top of alerts; per-partition workers for throughput.
-- **M3:** Serilog → Splunk HEC; a real `Activity` per transaction so one TraceId spans generator → monitor.
+- **Left over from M3, on purpose:** the Splunk OpenTelemetry Collector between the apps and Splunk (a persistent
+  queue, the `splunk_hec` exporter); exporting the spans (OTLP to an APM); HEC indexer acknowledgement; a keyed hash
+  (HMAC) for account ids instead of last 4; alert actions (email, on-call); Splunk roles and users beyond `admin`;
+  a Splunk cluster; committing the monitor's writes in batches.
 - **M4:** an API protected by Entra ID, including closing alerts. **M5:** Azure Container Apps, with managed-identity
   database access (no password). **M6:** kind. **M7:** CodeQL, Dependabot.

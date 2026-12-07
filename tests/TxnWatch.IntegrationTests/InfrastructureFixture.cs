@@ -1,5 +1,6 @@
 using Testcontainers.Kafka;
 using Testcontainers.PostgreSql;
+using TxnWatch.Observability;
 using Xunit;
 
 [assembly: AssemblyFixture(typeof(TxnWatch.IntegrationTests.InfrastructureFixture))]
@@ -29,8 +30,14 @@ public sealed class InfrastructureFixture : IAsyncLifetime
 
     internal PostgreSqlContainer SharedPostgres => postgres;
 
-    public async ValueTask InitializeAsync() =>
+    public async ValueTask InitializeAsync()
+    {
+        // The apps register the ActivityListener in AddGeneratorCore and AddMonitor. Tests that construct the
+        // producer directly (DemoTraffic, KafkaRoundTripTests) rely on this call: without a listener there is no
+        // Activity, so no traceparent header and no TraceId.
+        TxnWatchTracing.EnsureListening();
         await Task.WhenAll(kafka.StartAsync(), postgres.StartAsync());
+    }
 
     public async ValueTask DisposeAsync()
     {

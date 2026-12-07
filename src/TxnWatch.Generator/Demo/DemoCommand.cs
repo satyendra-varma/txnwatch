@@ -12,7 +12,7 @@ namespace TxnWatch.Generator.Demo;
 
 /// <summary>
 /// Fires one scenario (or all of them) on demand, through the same producer and settings as the
-/// stream, waits for the broker's acknowledgement, and prints where each message landed.
+/// stream, waits for the broker's acknowledgement, and prints where each message landed and its TraceId.
 /// The broken-message demos (broken-*, or "broken" for all four) send bytes the monitor must dead-letter.
 /// </summary>
 internal sealed class DemoCommand(TransactionProducer producer, IOptions<GeneratorOptions> options, TimeProvider time, TextWriter output)
@@ -112,36 +112,45 @@ internal sealed class DemoCommand(TransactionProducer producer, IOptions<Generat
             output.WriteLine($"With the monitor running, they land in Kafka UI > Topics > {Topics.TransactionsDeadLetter} > Messages: the x-dlq-* headers say why, the value is the original bytes.");
         }
 
+        output.WriteLine("Follow one in Splunk (profile splunk): http://127.0.0.1:8000 > TxnWatch > Overview, paste a TraceId (the <- alert row ends in an alert).");
+        output.WriteLine("Or search: | savedsearch \"TxnWatch - follow a trace\" trace_id=<TraceId>");
+
         return 0;
     }
 
-    private void Print(BrokenMessageDefinition definition, BrokenMessage message, DeliveryResult<string, byte[]> result)
+    private void Print(BrokenMessageDefinition definition, BrokenMessage message, ConfirmedDelivery<byte[]> delivery)
     {
+        var result = delivery.Result;
         var sb = new StringBuilder()
             .AppendLine()
             .AppendLine(CultureInfo.InvariantCulture, $"{definition.Name}: {definition.Shape}")
             .AppendLine(CultureInfo.InvariantCulture, $"  Expected : {definition.Expectation}")
             .AppendLine(CultureInfo.InvariantCulture, $"  AccountId: {message.AccountId}   (Kafka key; partition {result.Partition.Value}, offset {result.Offset.Value})")
-            .AppendLine(CultureInfo.InvariantCulture, $"  TransactionId {message.TransactionId}, {message.Body.Length} bytes");
+            .AppendLine(CultureInfo.InvariantCulture, $"  TransactionId {message.TransactionId}, {message.Body.Length} bytes")
+            .AppendLine(CultureInfo.InvariantCulture, $"  TraceId  : {delivery.TraceId ?? "-"}");
 
         output.Write(sb.ToString());
     }
 
-    private void Print(ScenarioDefinition definition, ScenarioBatch batch, DeliveryResult<string, TransactionEvent>[] results)
+    private void Print(ScenarioDefinition definition, ScenarioBatch batch, ConfirmedDelivery<TransactionEvent>[] deliveries)
     {
-        var partitions = string.Join(", ", results.Select(r => r.Partition.Value).Distinct());
+        var partitions = string.Join(", ", deliveries.Select(d => d.Result.Partition.Value).Distinct());
         var sb = new StringBuilder()
             .AppendLine()
             .AppendLine(CultureInfo.InvariantCulture, $"{definition.Name}: {definition.Shape}")
             .AppendLine(CultureInfo.InvariantCulture, $"  Expected : {definition.Expectation}")
             .AppendLine(CultureInfo.InvariantCulture, $"  AccountId: {batch.AccountId}   (Kafka key; partition {partitions})")
-            .AppendLine("   #  TransactionId                         Type            Amount  Cntry  OccurredAt (UTC)          Part  Offset");
+            .AppendLine("   #  TransactionId                         Type            Amount  Cntry  OccurredAt (UTC)          Part  Offset  TraceId");
 
-        for (var i = 0; i < results.Length; i++)
+        for (var i = 0; i < deliveries.Length; i++)
         {
-            var e = results[i].Message.Value;
+            var result = deliveries[i].Result;
+            var e = result.Message.Value;
+
+            // The rules raise the alert on the transaction that completes the pattern: the scenario's last one.
+            var marker = definition.FiresAlert && i == deliveries.Length - 1 ? "  <- alert" : string.Empty;
             sb.AppendLine(CultureInfo.InvariantCulture,
-                $"  {i + 1,2}  {e.TransactionId}  {e.Type,-12}  {e.Amount,10:0.00} {e.Currency}  {e.CounterpartyCountry,-5}  {e.OccurredAt.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z      {results[i].Partition.Value,4}  {results[i].Offset.Value}");
+                $"  {i + 1,2}  {e.TransactionId}  {e.Type,-12}  {e.Amount,10:0.00} {e.Currency}  {e.CounterpartyCountry,-5}  {e.OccurredAt.UtcDateTime:yyyy-MM-dd HH:mm:ss}Z      {result.Partition.Value,4}  {result.Offset.Value,6}  {deliveries[i].TraceId ?? "-"}{marker}");
         }
 
         output.Write(sb.ToString());

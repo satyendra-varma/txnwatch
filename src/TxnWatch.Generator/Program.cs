@@ -2,16 +2,22 @@ using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Serilog;
 using TxnWatch.Generator;
 using TxnWatch.Generator.Configuration;
 using TxnWatch.Generator.Demo;
+using TxnWatch.Observability;
 
 // Bootstrap logger: catches failures before configuration is read (e.g. invalid appsettings).
 Log.Logger = new LoggerConfiguration()
+    .Enrich.With<AccountIdMaskingEnricher>()
     .WriteTo.Console(formatProvider: CultureInfo.InvariantCulture)
     .CreateBootstrapLogger();
+
+// The Splunk sink reports its own failures here: one stderr line a minute at most.
+RateLimitedSelfLog.Enable();
 
 var commandLine = CommandLine.Parse(args);
 
@@ -21,18 +27,23 @@ try
 
     if (commandLine.IsDemo)
     {
-        // The demo prints its own results; logs only for problems.
+        // The demo prints its own results, so the console shows only problems. Only the console sink is
+        // restricted: the minimum level stays, so the demo's events (TransactionProduced) still reach Splunk.
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Serilog:MinimumLevel:Default"] = "Warning",
-            ["Serilog:MinimumLevel:Override:TxnWatch"] = "Warning",
-            ["Serilog:MinimumLevel:Override:Microsoft.Hosting.Lifetime"] = "Warning",
+            ["Serilog:WriteTo:0:Args:restrictedToMinimumLevel"] = "Warning",
         });
     }
 
+    // Decided once, never throws: a missing token or CA file turns Splunk off (logged below), not the app.
+    var splunk = SplunkSinkSettings.FromConfiguration(builder.Configuration, builder.Environment.ContentRootPath);
+
     builder.Services.AddSerilog((services, logger) => logger
         .ReadFrom.Configuration(builder.Configuration)
-        .ReadFrom.Services(services));
+        .ReadFrom.Services(services)
+        // Root logger, after the configured enrichers: every sink sees masked account ids.
+        .Enrich.With<AccountIdMaskingEnricher>()
+        .WriteTo.TxnWatchSplunk(splunk, GeneratorServiceCollectionExtensions.ServiceName, builder.Environment.EnvironmentName));
 
     builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = GeneratorOptionsValidator.ShutdownTimeout);
     builder.Services.AddGeneratorCore(builder.Configuration);
@@ -48,6 +59,7 @@ try
     }
 
     using var host = builder.Build();
+    SplunkLogging.LogDecision(host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TxnWatch.Observability"), splunk);
 
     if (commandLine.IsDemo)
     {

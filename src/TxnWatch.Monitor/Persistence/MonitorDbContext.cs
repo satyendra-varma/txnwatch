@@ -39,6 +39,9 @@ internal sealed class MonitorDbContext(DbContextOptions<MonitorDbContext> option
             t.Property(x => x.Currency).HasMaxLength(3).IsFixedLength();
             t.Property(x => x.CounterpartyCountry).HasMaxLength(2).IsFixedLength();
 
+            // W3C TraceId: 32 lowercase hex. No index: lookups go row → trace_id → Splunk, not the reverse.
+            t.Property(x => x.TraceId).HasMaxLength(32);
+
             // The history query: one account, a range of event time.
             t.HasIndex(x => new { x.AccountId, x.OccurredAt });
         });
@@ -49,6 +52,7 @@ internal sealed class MonitorDbContext(DbContextOptions<MonitorDbContext> option
             a.HasKey(x => x.Id);
             a.Property(x => x.RuleId).HasMaxLength(64);
             a.Property(x => x.Status).HasDefaultValue(AlertStatus.Open);
+            a.Property(x => x.TraceId).HasMaxLength(32);
 
             // An alert can't outlive the transaction it is about, and deleting a transaction must not
             // silently take its alerts with it.

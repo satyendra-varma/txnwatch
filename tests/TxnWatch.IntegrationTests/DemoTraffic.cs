@@ -9,17 +9,23 @@ using TxnWatch.Generator.Traffic;
 
 namespace TxnWatch.IntegrationTests;
 
-/// <summary>An AML scenario batch as it was produced, with where each message landed.</summary>
-internal sealed record SentBatch(string Scenario, ScenarioBatch Batch, IReadOnlyList<DeliveryResult<string, TransactionEvent>> Results)
+/// <summary>An AML scenario batch as it was produced, with where each message landed and its TraceId.</summary>
+internal sealed record SentBatch(string Scenario, ScenarioBatch Batch, IReadOnlyList<ConfirmedDelivery<TransactionEvent>> Deliveries)
 {
     /// <summary>The rule that must fire on the batch's last transaction, or null for a near-miss.</summary>
     public string? ExpectedRule => DemoTraffic.ExpectedRuleOf(Scenario);
 
     public Guid LastTransactionId => Batch.Transactions[^1].TransactionId;
+
+    /// <summary>The TraceId of the last transaction: the one an alert is raised on.</summary>
+    public string? LastTraceId => Deliveries[^1].TraceId;
 }
 
 /// <summary>A broken message as it was produced.</summary>
-internal sealed record SentBroken(string Name, BrokenMessage Message, DeliveryResult<string, byte[]> Result);
+internal sealed record SentBroken(string Name, BrokenMessage Message, ConfirmedDelivery<byte[]> Delivery)
+{
+    public DeliveryResult<string, byte[]> Result => Delivery.Result;
+}
 
 /// <summary>
 /// Produces what <c>demo all</c> and <c>demo broken</c> produce, by the same code: the ScenarioCatalog, the

@@ -66,6 +66,26 @@ public partial class MonitorModelTests
     }
 
     [Fact]
+    public void Model_TraceIds_AreNullableVarchar32WithoutIndex()
+    {
+        using var db = NewContext();
+        IReadOnlyEntityType[] tables =
+        [
+            db.Model.FindEntityType(typeof(TransactionRow))!,
+            db.Model.FindEntityType(typeof(AlertRow))!,
+        ];
+
+        Assert.All(tables, table =>
+        {
+            var traceId = table.FindProperty("TraceId")!;
+            Assert.Equal("trace_id", traceId.GetColumnName());
+            Assert.Equal("character varying(32)", traceId.GetColumnType());
+            Assert.True(traceId.IsNullable); // rows from before M3 have none
+            Assert.DoesNotContain(table.GetIndexes(), i => i.Properties.Contains(traceId));
+        });
+    }
+
+    [Fact]
     public void Migrations_MatchTheModel()
     {
         // Fails when someone changes the model and forgets `dotnet ef migrations add` (MigrateAsync would refuse too).
