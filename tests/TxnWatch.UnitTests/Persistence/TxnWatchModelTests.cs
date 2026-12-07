@@ -1,15 +1,15 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata;
-using TxnWatch.Monitor.Persistence;
+using TxnWatch.Persistence;
 
-namespace TxnWatch.UnitTests.Monitor;
+namespace TxnWatch.UnitTests.Persistence;
 
 /// <summary>The EF model, checked without a database: names, money type, constraints, migration in sync.</summary>
-public partial class MonitorModelTests
+public partial class TxnWatchModelTests
 {
-    private static MonitorDbContext NewContext() =>
-        new(new DbContextOptionsBuilder<MonitorDbContext>().UseNpgsql("Host=unused.invalid;Database=unused").Options);
+    private static TxnWatchDbContext NewContext() =>
+        new(new DbContextOptionsBuilder<TxnWatchDbContext>().UseNpgsql("Host=unused.invalid;Database=unused").Options);
 
     [Fact]
     public void Model_EveryTableColumnKeyAndIndexName_IsSnakeCase()

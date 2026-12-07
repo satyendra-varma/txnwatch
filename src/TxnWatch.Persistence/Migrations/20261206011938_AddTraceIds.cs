@@ -2,7 +2,7 @@
 
 #nullable disable
 
-namespace TxnWatch.Monitor.Persistence.Migrations
+namespace TxnWatch.Persistence.Migrations
 {
     /// <inheritdoc />
     public partial class AddTraceIds : Migration

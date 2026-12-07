@@ -1,14 +1,14 @@
 using Microsoft.EntityFrameworkCore;
 using TxnWatch.Domain.Rules;
-using TxnWatch.Monitor.Processing;
 
-namespace TxnWatch.Monitor.Persistence;
+namespace TxnWatch.Persistence;
 
 /// <summary>
-/// The monitor's tables: <c>transactions</c> (also the inbox) and <c>alerts</c>. Created per unit of work by
-/// <see cref="IDbContextFactory{TContext}"/>: a retry after a failed attempt starts from a clean context.
+/// TxnWatch's tables: <c>transactions</c> (also the monitor's inbox) and <c>alerts</c>. One model for both apps: the
+/// monitor creates a context per unit of work (<see cref="IDbContextFactory{TContext}"/>, so a retry starts from a clean
+/// context); the API gets one per request. Only the monitor applies migrations.
 /// </summary>
-internal sealed class MonitorDbContext(DbContextOptions<MonitorDbContext> options) : DbContext(options)
+public sealed class TxnWatchDbContext(DbContextOptions<TxnWatchDbContext> options) : DbContext(options)
 {
     public DbSet<TransactionRow> Transactions => Set<TransactionRow>();
 

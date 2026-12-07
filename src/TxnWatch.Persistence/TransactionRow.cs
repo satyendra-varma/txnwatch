@@ -1,12 +1,12 @@
 using TxnWatch.Domain;
 
-namespace TxnWatch.Monitor.Persistence;
+namespace TxnWatch.Persistence;
 
 /// <summary>
 /// One processed transaction. The row is also the inbox entry: its primary key is the TransactionId, and
 /// inserting it is how the monitor learns whether a message is new (1 row) or a redelivery (0 rows).
 /// </summary>
-internal sealed class TransactionRow
+public sealed class TransactionRow
 {
     public required Guid TransactionId { get; init; }
 

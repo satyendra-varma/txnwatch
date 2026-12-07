@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 using Microsoft.EntityFrameworkCore.Metadata.Conventions;
 
-namespace TxnWatch.Monitor.Persistence;
+namespace TxnWatch.Persistence;
 
 /// <summary>
 /// PostgreSQL folds unquoted identifiers to lower case, so PascalCase names would have to be quoted in every
@@ -12,7 +12,7 @@ namespace TxnWatch.Monitor.Persistence;
 /// indexes in snake_case once the model is built. It's about 40 lines, so no extra package for it.
 /// Names set explicitly in the fluent API win, because a convention has the lowest precedence.
 /// </summary>
-internal sealed class SnakeCaseNamingConvention : IModelFinalizingConvention
+public sealed class SnakeCaseNamingConvention : IModelFinalizingConvention
 {
     public void ProcessModelFinalizing(IConventionModelBuilder modelBuilder, IConventionContext<IConventionModelBuilder> context)
     {

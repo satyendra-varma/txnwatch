@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace TxnWatch.Monitor.Persistence.Migrations
+namespace TxnWatch.Persistence.Migrations
 {
     /// <inheritdoc />
     public partial class InitialCreate : Migration

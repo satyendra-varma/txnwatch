@@ -10,6 +10,7 @@ using TxnWatch.Monitor.Configuration;
 using TxnWatch.Monitor.Consumer;
 using TxnWatch.Monitor.Persistence;
 using TxnWatch.Monitor.Processing;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.IntegrationTests;
 
@@ -40,7 +41,7 @@ internal sealed class MonitorHarness : IAsyncDisposable
 
     public MonitorOptions Settings => host.Services.GetRequiredService<IOptions<MonitorOptions>>().Value;
 
-    public IDbContextFactory<MonitorDbContext> Db => host.Services.GetRequiredService<IDbContextFactory<MonitorDbContext>>();
+    public IDbContextFactory<TxnWatchDbContext> Db => host.Services.GetRequiredService<IDbContextFactory<TxnWatchDbContext>>();
 
     /// <param name="runConsumer">False: only the database initializer runs (for tests that call the processor directly).</param>
     public static MonitorHarness Create(TestRun run, bool runConsumer = true)
@@ -115,8 +116,8 @@ internal sealed class MonitorHarness : IAsyncDisposable
     }
 
     /// <summary>A context outside the host's own use, for reading what the monitor wrote.</summary>
-    public static MonitorDbContext OpenContext(TestRun run) =>
-        new(new DbContextOptionsBuilder<MonitorDbContext>().UseNpgsql(run.ConnectionString).Options);
+    public static TxnWatchDbContext OpenContext(TestRun run) =>
+        new(new DbContextOptionsBuilder<TxnWatchDbContext>().UseNpgsql(run.ConnectionString).Options);
 }
 
 /// <summary>

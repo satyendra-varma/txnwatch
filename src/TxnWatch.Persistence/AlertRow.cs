@@ -1,12 +1,12 @@
 using TxnWatch.Domain.Rules;
 
-namespace TxnWatch.Monitor.Persistence;
+namespace TxnWatch.Persistence;
 
 /// <summary>
 /// One alert: one rule fired on one transaction. UNIQUE (transaction_id, rule_id) is the database's own
 /// guarantee of "one alert per rule per transaction", behind the inbox gate.
 /// </summary>
-internal sealed class AlertRow
+public sealed class AlertRow
 {
     /// <summary>UUIDv7: time-ordered, so new alerts append to the primary-key index.</summary>
     public required Guid Id { get; init; }

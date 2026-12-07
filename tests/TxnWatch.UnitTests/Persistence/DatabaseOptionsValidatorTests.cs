@@ -1,6 +1,6 @@
-using TxnWatch.Monitor.Configuration;
+using TxnWatch.Persistence;
 
-namespace TxnWatch.UnitTests.Monitor;
+namespace TxnWatch.UnitTests.Persistence;
 
 public class DatabaseOptionsValidatorTests
 {

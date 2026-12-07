@@ -10,6 +10,7 @@
     <ProjectReference Include="..\..\src\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Monitor\TxnWatch.Monitor.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Observability\TxnWatch.Observability.csproj" />
+    <ProjectReference Include="..\..\src\TxnWatch.Persistence\TxnWatch.Persistence.csproj" />
   </ItemGroup>
 
   <ItemGroup>

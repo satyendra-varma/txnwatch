@@ -12,6 +12,7 @@ using TxnWatch.Monitor.Consumer;
 using TxnWatch.Monitor.Persistence;
 using TxnWatch.Monitor.Processing;
 using TxnWatch.Observability;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.Monitor;
 
@@ -31,12 +32,9 @@ internal static class MonitorServiceCollectionExtensions
     /// <summary>Connection string (validated at startup) and a DbContext factory: one context per unit of work.</summary>
     public static IServiceCollection AddMonitorPersistence(this IServiceCollection services, IConfiguration configuration)
     {
-        services.AddOptions<DatabaseOptions>()
-            .Configure(o => o.ConnectionString = configuration.GetConnectionString(DatabaseOptions.ConnectionStringName))
-            .ValidateOnStart();
-        services.AddSingleton<IValidateOptions<DatabaseOptions>, DatabaseOptionsValidator>();
+        services.AddTxnWatchDatabaseOptions(configuration);
 
-        services.AddDbContextFactory<MonitorDbContext>((provider, builder) =>
+        services.AddDbContextFactory<TxnWatchDbContext>((provider, builder) =>
             builder.UseNpgsql(provider.GetRequiredService<IOptions<DatabaseOptions>>().Value.ConnectionString));
 
         services.TryAddSingleton(TimeProvider.System);

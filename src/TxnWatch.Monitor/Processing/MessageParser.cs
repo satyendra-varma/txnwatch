@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using TxnWatch.Contracts;
 using TxnWatch.Domain;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.Monitor.Processing;
 

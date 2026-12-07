@@ -3,6 +3,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using TxnWatch.Monitor.Processing;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.Monitor.Persistence;
 
@@ -18,7 +19,7 @@ namespace TxnWatch.Monitor.Persistence;
 /// no such database), because retrying can't fix configuration.
 /// </summary>
 internal sealed class DatabaseInitializer(
-    IDbContextFactory<MonitorDbContext> contextFactory,
+    IDbContextFactory<TxnWatchDbContext> contextFactory,
     IHostEnvironment environment,
     TimeProvider time,
     ILogger<DatabaseInitializer> logger) : IHostedService
@@ -45,7 +46,7 @@ internal sealed class DatabaseInitializer(
             catch (NpgsqlException ex)
             {
                 throw new DatabaseStartupException(
-                    $"PostgreSQL refused the monitor: {ex.Message} Check ConnectionStrings:{Configuration.DatabaseOptions.ConnectionStringName} " +
+                    $"PostgreSQL refused the monitor: {ex.Message} Check ConnectionStrings:{DatabaseOptions.ConnectionStringName} " +
                     "and the POSTGRES_* values in .env.", ex);
             }
         }

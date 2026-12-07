@@ -2,18 +2,21 @@
 using System;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
-using TxnWatch.Monitor.Persistence;
+using TxnWatch.Persistence;
 
 #nullable disable
 
-namespace TxnWatch.Monitor.Persistence.Migrations
+namespace TxnWatch.Persistence.Migrations
 {
-    [DbContext(typeof(MonitorDbContext))]
-    partial class MonitorDbContextModelSnapshot : ModelSnapshot
+    [DbContext(typeof(TxnWatchDbContext))]
+    [Migration("20261203021653_InitialCreate")]
+    partial class InitialCreate
     {
-        protected override void BuildModel(ModelBuilder modelBuilder)
+        /// <inheritdoc />
+        protected override void BuildTargetModel(ModelBuilder modelBuilder)
         {
 #pragma warning disable 612, 618
             modelBuilder
@@ -22,7 +25,7 @@ namespace TxnWatch.Monitor.Persistence.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
-            modelBuilder.Entity("TxnWatch.Monitor.Persistence.AlertRow", b =>
+            modelBuilder.Entity("TxnWatch.Persistence.AlertRow", b =>
                 {
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
@@ -70,11 +73,6 @@ namespace TxnWatch.Monitor.Persistence.Migrations
                         .HasDefaultValue("Open")
                         .HasColumnName("status");
 
-                    b.Property<string>("TraceId")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)")
-                        .HasColumnName("trace_id");
-
                     b.Property<Guid>("TransactionId")
                         .HasColumnType("uuid")
                         .HasColumnName("transaction_id");
@@ -92,7 +90,7 @@ namespace TxnWatch.Monitor.Persistence.Migrations
                     b.ToTable("alerts", (string)null);
                 });
 
-            modelBuilder.Entity("TxnWatch.Monitor.Persistence.TransactionRow", b =>
+            modelBuilder.Entity("TxnWatch.Persistence.TransactionRow", b =>
                 {
                     b.Property<Guid>("TransactionId")
                         .ValueGeneratedOnAdd()
@@ -149,11 +147,6 @@ namespace TxnWatch.Monitor.Persistence.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("source_partition");
 
-                    b.Property<string>("TraceId")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)")
-                        .HasColumnName("trace_id");
-
                     b.Property<string>("Type")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -169,9 +162,9 @@ namespace TxnWatch.Monitor.Persistence.Migrations
                     b.ToTable("transactions", (string)null);
                 });
 
-            modelBuilder.Entity("TxnWatch.Monitor.Persistence.AlertRow", b =>
+            modelBuilder.Entity("TxnWatch.Persistence.AlertRow", b =>
                 {
-                    b.HasOne("TxnWatch.Monitor.Persistence.TransactionRow", null)
+                    b.HasOne("TxnWatch.Persistence.TransactionRow", null)
                         .WithMany()
                         .HasForeignKey("TransactionId")
                         .OnDelete(DeleteBehavior.Restrict)
