@@ -34,17 +34,32 @@ namespace TxnWatch.Persistence.Migrations
                         .HasColumnType("text")
                         .HasColumnName("account_id");
 
+                    b.Property<string>("CloseReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("close_reason");
+
                     b.Property<DateTimeOffset?>("ClosedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("closed_at");
 
-                    b.Property<string>("ClosedBy")
-                        .HasColumnType("text")
-                        .HasColumnName("closed_by");
+                    b.Property<string>("ClosedByName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("closed_by_name");
+
+                    b.Property<Guid?>("ClosedByOid")
+                        .HasColumnType("uuid")
+                        .HasColumnName("closed_by_oid");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("outcome");
 
                     b.Property<string>("Reason")
                         .IsRequired()
@@ -85,11 +100,17 @@ namespace TxnWatch.Persistence.Migrations
                     b.HasIndex("AccountId")
                         .HasDatabaseName("ix_alerts_account_id");
 
+                    b.HasIndex("Status", "CreatedAt")
+                        .HasDatabaseName("ix_alerts_status_created_at");
+
                     b.HasIndex("TransactionId", "RuleId")
                         .IsUnique()
                         .HasDatabaseName("ix_alerts_transaction_id_rule_id");
 
-                    b.ToTable("alerts", (string)null);
+                    b.ToTable("alerts", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_alerts_review_fields", "(status = 'Open' AND closed_at IS NULL AND closed_by_oid IS NULL AND closed_by_name IS NULL AND outcome IS NULL AND close_reason IS NULL) OR (status = 'Closed' AND closed_at IS NOT NULL AND closed_by_oid IS NOT NULL AND outcome IS NOT NULL AND close_reason IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("TxnWatch.Persistence.TransactionRow", b =>

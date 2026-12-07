@@ -26,10 +26,22 @@ public sealed class AlertRow
 
     public required DateTimeOffset CreatedAt { get; init; }
 
-    /// <summary>Set by an analyst workflow (M4's API). Nothing in M2 closes alerts.</summary>
+    /// <summary>
+    /// The review: all null while Open; set together by the API's close command. The check constraint
+    /// <c>ck_alerts_review_fields</c> makes the database refuse a half-closed alert, whatever code writes it.
+    /// </summary>
     public DateTimeOffset? ClosedAt { get; set; }
 
-    public string? ClosedBy { get; set; }
+    /// <summary>The reviewer's Entra object id (<c>oid</c>): the audit key. Stable, unlike a name or an email.</summary>
+    public Guid? ClosedByOid { get; set; }
+
+    /// <summary>The reviewer's display name (<c>name</c> claim) at the time: a readable snapshot, may be null.</summary>
+    public string? ClosedByName { get; set; }
+
+    public AlertOutcome? Outcome { get; set; }
+
+    /// <summary>Why the reviewer decided so. Free text that may hold customer details: stored, never logged.</summary>
+    public string? CloseReason { get; set; }
 
     /// <summary>The TraceId of the transaction that raised it: paste it into Splunk to see the journey. Null before M3.</summary>
     public string? TraceId { get; init; }

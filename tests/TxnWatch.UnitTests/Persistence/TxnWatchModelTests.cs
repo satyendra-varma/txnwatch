@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using TxnWatch.Persistence;
 
@@ -10,6 +11,9 @@ public partial class TxnWatchModelTests
 {
     private static TxnWatchDbContext NewContext() =>
         new(new DbContextOptionsBuilder<TxnWatchDbContext>().UseNpgsql("Host=unused.invalid;Database=unused").Options);
+
+    /// <summary>Check constraints exist only in the design-time model (what migrations see), not the read-optimized one.</summary>
+    private static IModel DesignTimeModel(TxnWatchDbContext db) => db.GetService<IDesignTimeModel>().Model;
 
     [Fact]
     public void Model_EveryTableColumnKeyAndIndexName_IsSnakeCase()
@@ -26,10 +30,18 @@ public partial class TxnWatchModelTests
             names.AddRange(entity.GetIndexes().Select(i => i.GetDatabaseName()!));
         }
 
+        names.AddRange(DesignTimeModel(db).GetEntityTypes().SelectMany(e => e.GetCheckConstraints()).Select(c => c.Name!));
+
         Assert.NotEmpty(names);
         Assert.All(names, n => Assert.Matches(SnakeCase(), n));
         Assert.Contains("transactions", names);
         Assert.Contains("related_transaction_ids", names);
+        Assert.Contains("closed_by_oid", names);
+        Assert.Contains("closed_by_name", names);
+        Assert.Contains("close_reason", names);
+        Assert.Contains("ck_alerts_review_fields", names);
+        Assert.Contains("ix_alerts_status_created_at", names);
+        Assert.DoesNotContain("closed_by", names);
     }
 
     [Fact]
@@ -60,6 +72,7 @@ public partial class TxnWatchModelTests
             db.Model.FindEntityType(typeof(TransactionRow))!.FindProperty(nameof(TransactionRow.Type))!,
             db.Model.FindEntityType(typeof(TransactionRow))!.FindProperty(nameof(TransactionRow.Channel))!,
             db.Model.FindEntityType(typeof(AlertRow))!.FindProperty(nameof(AlertRow.Status))!,
+            db.Model.FindEntityType(typeof(AlertRow))!.FindProperty(nameof(AlertRow.Outcome))!,
         ];
 
         Assert.All(enums, p => Assert.Equal("character varying(32)", p.GetColumnType()));
@@ -83,6 +96,57 @@ public partial class TxnWatchModelTests
             Assert.True(traceId.IsNullable); // rows from before M3 have none
             Assert.DoesNotContain(table.GetIndexes(), i => i.Properties.Contains(traceId));
         });
+    }
+
+    [Fact]
+    public void Model_ReviewColumns_AreNullableWithTheirSizes()
+    {
+        using var db = NewContext();
+        var alerts = db.Model.FindEntityType(typeof(AlertRow))!;
+
+        (string Property, string ColumnType)[] expected =
+        [
+            (nameof(AlertRow.ClosedAt), "timestamp with time zone"),
+            (nameof(AlertRow.ClosedByOid), "uuid"),
+            (nameof(AlertRow.ClosedByName), "character varying(200)"),
+            (nameof(AlertRow.Outcome), "character varying(32)"),
+            (nameof(AlertRow.CloseReason), "character varying(1000)"),
+        ];
+
+        Assert.All(expected, e =>
+        {
+            var property = alerts.FindProperty(e.Property)!;
+            Assert.Equal(e.ColumnType, property.GetColumnType());
+            Assert.True(property.IsNullable, e.Property); // every review field is null while the alert is Open
+        });
+    }
+
+    [Fact]
+    public void Model_Alerts_HaveTheReviewCheckConstraintAndTheQueueIndex()
+    {
+        using var db = NewContext();
+        var alerts = DesignTimeModel(db).FindEntityType(typeof(AlertRow))!;
+
+        var check = Assert.Single(alerts.GetCheckConstraints());
+        Assert.Equal(TxnWatchDbContext.ReviewFieldsCheckName, check.Name);
+        Assert.Equal(TxnWatchDbContext.ReviewFieldsCheckSql, check.Sql);
+
+        var queue = Assert.Single(alerts.GetIndexes(), i => i.GetDatabaseName() == "ix_alerts_status_created_at");
+        Assert.Equal(["status", "created_at"], queue.Properties.Select(p => p.GetColumnName()));
+        Assert.False(queue.IsUnique);
+    }
+
+    [Fact]
+    public void Model_OnPostgres_DateTimeOffsetsHaveNoConverter()
+    {
+        // The SQLite-only converter must not leak into the PostgreSQL model (timestamptz stays timestamptz).
+        using var db = NewContext();
+
+        var dates = db.Model.GetEntityTypes().SelectMany(e => e.GetProperties())
+            .Where(p => (Nullable.GetUnderlyingType(p.ClrType) ?? p.ClrType) == typeof(DateTimeOffset)).ToList();
+
+        Assert.Equal(4, dates.Count); // occurred_at, processed_at, created_at, closed_at
+        Assert.All(dates, p => Assert.Null(p.GetValueConverter()));
     }
 
     [Fact]
