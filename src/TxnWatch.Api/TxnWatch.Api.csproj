@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- The alerts API: a signed-in reviewer lists AML alerts and closes them. Protected by Microsoft Entra ID (JwtBearer,
+       two app roles). Reads and updates alerts through TxnWatch.Persistence; never applies migrations (the Monitor owns
+       the schema). No Kafka. -->
+  <PropertyGroup>
+    <RootNamespace>TxnWatch.Api</RootNamespace>
+    <!-- Shared with the other apps: one secrets file holds the Splunk HEC token and the Entra IDs in Development. -->
+    <UserSecretsId>txnwatch-dev</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TxnWatch.Domain\TxnWatch.Domain.csproj" />
+    <ProjectReference Include="..\TxnWatch.Observability\TxnWatch.Observability.csproj" />
+    <ProjectReference Include="..\TxnWatch.Persistence\TxnWatch.Persistence.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <PackageReference Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" />
+    <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Scalar.AspNetCore" />
+    <PackageReference Include="Serilog.AspNetCore" />
+    <PackageReference Include="Serilog.Settings.Configuration" />
+    <PackageReference Include="Serilog.Sinks.Console" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TxnWatch.UnitTests" />
+    <InternalsVisibleTo Include="TxnWatch.IntegrationTests" />
+  </ItemGroup>
+</Project>

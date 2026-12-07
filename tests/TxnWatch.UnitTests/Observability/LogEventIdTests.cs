@@ -1,5 +1,6 @@
 using System.Reflection;
 using Microsoft.Extensions.Logging;
+using TxnWatch.Api;
 using TxnWatch.Generator;
 using TxnWatch.Monitor;
 using TxnWatch.Observability;
@@ -22,7 +23,7 @@ public class LogEventIdTests
             .Where(x => x.Attribute is not null)
             .Select(x => new LogMessage(x.Method.Name, x.Attribute!.EventId))];
 
-    public static TheoryData<Type> LogClasses() => new() { typeof(GeneratorLog), typeof(MonitorLog), typeof(SplunkLogging) };
+    public static TheoryData<Type> LogClasses() => new() { typeof(GeneratorLog), typeof(MonitorLog), typeof(SplunkLogging), typeof(ApiLog) };
 
     [Theory]
     [MemberData(nameof(LogClasses))]
@@ -67,6 +68,10 @@ public class LogEventIdTests
     [InlineData("PartitionsRevoked")]
     [InlineData("PartitionsLost")]
     public void TheRebalanceEvents_Exist(string name) => Assert.Contains(MessagesOf(typeof(MonitorLog)), m => m.Name == name);
+
+    [Fact]
+    public void TheApiEvents_AreInThe4000Range() =>
+        Assert.All(MessagesOf(typeof(ApiLog)), m => Assert.InRange(m.Id, 4000, 4999));
 
     [Fact]
     public void TheSplunkLoggingEvents_AreInThe9000Range()

@@ -4,6 +4,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\src\TxnWatch.Api\TxnWatch.Api.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Domain\TxnWatch.Domain.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Generator\TxnWatch.Generator.csproj" />

@@ -1,5 +1,6 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/TxnWatch.Api/TxnWatch.Api.csproj" />
     <Project Path="src/TxnWatch.Contracts/TxnWatch.Contracts.csproj" />
     <Project Path="src/TxnWatch.Domain/TxnWatch.Domain.csproj" />
     <Project Path="src/TxnWatch.Generator/TxnWatch.Generator.csproj" />
