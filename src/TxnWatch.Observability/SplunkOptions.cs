@@ -38,6 +38,18 @@ public sealed class SplunkOptions
 
     /// <summary>A batch that still fails after this long is dropped (Serilog's batching retries with backoff until then).</summary>
     public TimeSpan RetryTimeLimit { get; set; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// One HEC request (connect, TLS, send, answer) gets this long, then counts as a failed batch. Bounds how long a
+    /// hung Splunk can hold the sink's loop, and the shutdown flush. At most <see cref="MaxRequestTimeout"/>.
+    /// </summary>
+    public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// The sink's own HttpClient (created inside Serilog.Sinks.Splunk) gives up after its default 100 s, so a longer
+    /// RequestTimeout would only look configured. <c>Check</c> turns the sink off above this, with a reason.
+    /// </summary>
+    public static readonly TimeSpan MaxRequestTimeout = TimeSpan.FromSeconds(100);
 }
 
 /// <summary>What the startup check decided: the sink's settings, or why it's off. Never contains the token in text.</summary>
@@ -96,6 +108,7 @@ public sealed class SplunkSinkSettings
         return Check(options, contentRoot);
     }
 
+    /// <summary>The checks behind <see cref="FromConfiguration"/>. Never throws for any option value or content root.</summary>
     public static SplunkSinkSettings Check(SplunkOptions options, string contentRoot)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -126,15 +139,25 @@ public sealed class SplunkSinkSettings
         }
 
         if (options.QueueLimit < 1 || options.BatchSizeLimit < 1
-            || options.BufferingTimeLimit <= TimeSpan.Zero || options.RetryTimeLimit <= TimeSpan.Zero)
+            || options.BufferingTimeLimit <= TimeSpan.Zero || options.RetryTimeLimit <= TimeSpan.Zero
+            || options.RequestTimeout <= TimeSpan.Zero)
         {
-            return Off(options, "Splunk:QueueLimit, BatchSizeLimit, BufferingTimeLimit and RetryTimeLimit must be positive", misconfigured: true);
+            return Off(options, "Splunk:QueueLimit, BatchSizeLimit, BufferingTimeLimit, RetryTimeLimit and RequestTimeout must be positive", misconfigured: true);
+        }
+
+        if (options.RequestTimeout > SplunkOptions.MaxRequestTimeout)
+        {
+            return Off(options, $"Splunk:RequestTimeout must be at most {SplunkOptions.MaxRequestTimeout.TotalSeconds:0} s (the sink's HttpClient gives up then anyway); got {options.RequestTimeout}", misconfigured: true);
         }
 
         X509Certificate2? ca = null;
         if (!string.IsNullOrWhiteSpace(options.TrustedCaFile))
         {
-            var path = Path.GetFullPath(options.TrustedCaFile, contentRoot);
+            if (ResolveCaPath(options.TrustedCaFile, contentRoot, out var path) is { } problem)
+            {
+                return Off(options, problem, misconfigured: true);
+            }
+
             if (!File.Exists(path))
             {
                 return Off(options, $"Splunk:TrustedCaFile not found at {path} (docker compose --profile splunk up -d creates it)", misconfigured: true);
@@ -148,8 +171,42 @@ public sealed class SplunkSinkSettings
             {
                 return Off(options, $"Splunk:TrustedCaFile {path} is not a certificate ({ex.Message})", misconfigured: true);
             }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return Off(options, $"Splunk:TrustedCaFile {path} can't be read ({ex.GetType().Name}: {ex.Message})", misconfigured: true);
+            }
         }
 
         return On(options, url, ca);
+    }
+
+    /// <summary>
+    /// An absolute CA path is used as it is; a relative one is resolved from the content root, which must then be
+    /// absolute itself. Returns a reason instead of throwing: <c>Path.GetFullPath(path, basePath)</c> throws when
+    /// <c>basePath</c> isn't fully qualified, and when a path holds a character no path may contain.
+    /// </summary>
+    private static string? ResolveCaPath(string caFile, string? contentRoot, out string path)
+    {
+        path = caFile;
+        try
+        {
+            if (Path.IsPathFullyQualified(caFile))
+            {
+                path = Path.GetFullPath(caFile);
+                return null;
+            }
+
+            if (string.IsNullOrWhiteSpace(contentRoot) || !Path.IsPathFullyQualified(contentRoot))
+            {
+                return $"Splunk:TrustedCaFile '{caFile}' is relative, and the content root '{contentRoot}' is not an absolute path to resolve it from";
+            }
+
+            path = Path.GetFullPath(caFile, contentRoot);
+            return null;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return $"Splunk:TrustedCaFile '{caFile}' is not a valid path ({ex.Message})";
+        }
     }
 }

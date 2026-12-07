@@ -40,7 +40,8 @@ public static partial class AccountIdMasking
     /// <summary>A property value with account ids masked, or the same instance when nothing changed.</summary>
     internal static LogEventPropertyValue MaskProperty(string? name, LogEventPropertyValue value)
     {
-        var isAccountId = string.Equals(name, PropertyName, StringComparison.Ordinal);
+        // Any casing: a {accountId} or {ACCOUNTID} template hole is an account id too.
+        var isAccountId = string.Equals(name, PropertyName, StringComparison.OrdinalIgnoreCase);
         switch (value)
         {
             case ScalarValue { Value: null }:
@@ -110,7 +111,8 @@ public static partial class AccountIdMasking
 /// <summary>
 /// The one central place masking happens: added to the root logger, so it runs before any sink sees the event
 /// (console and Splunk alike), and after the MEL provider has added the scope's properties (a unit test proves
-/// that order). By name, any property called AccountId at any depth; as a safety net, any account-id-shaped
+/// that order). The Splunk sink carries its own as well (see <c>SplunkLogging.TxnWatchSplunk</c>), so a host that
+/// forgets the root one still sends nothing unmasked to Splunk. By name, any property called AccountId at any depth; as a safety net, any account-id-shaped
 /// substring in any string property, such as the parser's "Key 'X' differs from accountId 'Y'" inside {Error}, or
 /// the monitor's console-only MessageContext suffix.
 /// </summary>

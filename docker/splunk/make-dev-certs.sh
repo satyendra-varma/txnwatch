@@ -3,19 +3,37 @@
 # Runs as the one-shot splunk-certs container (same image as Splunk, so no second download) before Splunk starts.
 # Idempotent: existing files are kept, so restarting the stack never changes the CA the apps trust.
 #
-#   txnwatch-dev-ca.pem / .key   the dev CA. Trusted ONLY by TxnWatch (Splunk:TrustedCaFile), never by Windows.
-#   splunk-server.pem            server certificate + its key + the CA, the layout Splunk wants for serverCert.
+#   certs/txnwatch-dev-ca.pem    the dev CA's certificate. Trusted ONLY by TxnWatch (Splunk:TrustedCaFile), never by
+#                                Windows.
+#   certs/splunk-server.pem      server certificate + its key + the CA, the layout Splunk wants for serverCert.
 #                                SAN IP:127.0.0.1, DNS:localhost, DNS:splunk. Served on HEC (8088) and splunkd (8089).
+#   ca-key/txnwatch-dev-ca.key   the dev CA's private key. In its own folder, which only this one-shot container
+#                                mounts: Splunk and splunk-init mount certs/ and never see it, so code running inside
+#                                Splunk can't mint certificates TxnWatch would trust.
 #
 # Simplification (dev only): the keys are unencrypted, and the CA publishes no revocation list.
-# Delete docker/splunk/certs/ to start over; the next `docker compose --profile splunk up -d` makes new ones.
+# Delete docker/splunk/certs/ and docker/splunk/ca-key/ to start over; the next
+# `docker compose --profile splunk up -d` makes new ones.
 set -euo pipefail
 
 CERT_DIR="${CERT_DIR:-/certs}"
+CA_KEY_DIR="${CA_KEY_DIR:-/ca-key}"
 DAYS="${CERT_DAYS:-365}"
-CA_KEY="$CERT_DIR/txnwatch-dev-ca.key"
+CA_KEY="$CA_KEY_DIR/txnwatch-dev-ca.key"
 CA_PEM="$CERT_DIR/txnwatch-dev-ca.pem"
 SERVER_PEM="$CERT_DIR/splunk-server.pem"
+
+# Before M3's commit 9 the CA key lived in certs/, which Splunk mounts: move it out, keeping the same CA.
+OLD_CA_KEY="$CERT_DIR/txnwatch-dev-ca.key"
+if [ -e "$OLD_CA_KEY" ]; then
+  mkdir -p "$CA_KEY_DIR"
+  if [ -s "$CA_KEY" ]; then
+    rm -f "$OLD_CA_KEY"
+  else
+    mv "$OLD_CA_KEY" "$CA_KEY"
+  fi
+  echo "Moved the dev CA's private key out of $CERT_DIR into $CA_KEY_DIR."
+fi
 
 # Splunk ships its own OpenSSL (the image has no system one). `splunk cmd openssl` can't be used here: it needs
 # /opt/splunk/etc/splunk-launch.conf, which only exists after Splunk's own entrypoint has run. So: the binary itself,
@@ -62,7 +80,7 @@ EOF
 
   openssl verify -CAfile "$work/ca.pem" "$work/server.crt"
 
-  mkdir -p "$CERT_DIR"
+  mkdir -p "$CERT_DIR" "$CA_KEY_DIR"
   cp "$work/ca.key" "$CA_KEY"
   cp "$work/ca.pem" "$CA_PEM"
   cp "$work/splunk-server.pem" "$SERVER_PEM"

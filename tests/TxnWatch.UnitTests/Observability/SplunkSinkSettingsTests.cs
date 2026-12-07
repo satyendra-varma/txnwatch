@@ -69,7 +69,8 @@ public sealed class SplunkSinkSettingsTests : IDisposable
     {
         var settings = SplunkSinkSettings.FromConfiguration(Config(
             ("Url", "https://splunk.example:8088"), ("Token", "t"), ("Index", "other"), ("QueueLimit", "5"),
-            ("BatchSizeLimit", "7"), ("BufferingTimeLimit", "00:00:09"), ("RetryTimeLimit", "00:30:00")), directory);
+            ("BatchSizeLimit", "7"), ("BufferingTimeLimit", "00:00:09"), ("RetryTimeLimit", "00:30:00"),
+            ("RequestTimeout", "00:00:03")), directory);
 
         Assert.True(settings.IsOn);
         Assert.Equal("other", settings.Options.Index);
@@ -77,6 +78,7 @@ public sealed class SplunkSinkSettingsTests : IDisposable
         Assert.Equal(7, settings.Options.BatchSizeLimit);
         Assert.Equal(TimeSpan.FromSeconds(9), settings.Options.BufferingTimeLimit);
         Assert.Equal(TimeSpan.FromMinutes(30), settings.Options.RetryTimeLimit);
+        Assert.Equal(TimeSpan.FromSeconds(3), settings.Options.RequestTimeout);
     }
 
     [Theory]
@@ -191,6 +193,8 @@ public sealed class SplunkSinkSettingsTests : IDisposable
     [InlineData("BufferingTimeLimit", "00:00:00")]
     [InlineData("BufferingTimeLimit", "-00:00:01")]
     [InlineData("RetryTimeLimit", "00:00:00")]
+    [InlineData("RequestTimeout", "00:00:00")]
+    [InlineData("RequestTimeout", "-00:00:05")]
     public void NonPositiveLimits_AreOffAndMisconfigured(string key, string value)
     {
         var settings = SplunkSinkSettings.FromConfiguration(
@@ -199,6 +203,23 @@ public sealed class SplunkSinkSettingsTests : IDisposable
         Assert.False(settings.IsOn);
         Assert.True(settings.IsMisconfigured);
         Assert.Contains("positive", settings.OffReason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("00:01:40", true)]
+    [InlineData("00:01:41", false)]
+    [InlineData("1.00:00:00", false)]
+    public void RequestTimeout_IsAtMost100Seconds_TheSinksOwnHttpClientTimeout(string value, bool on)
+    {
+        var settings = SplunkSinkSettings.FromConfiguration(
+            Config(("Url", "https://127.0.0.1:8088"), ("Token", "t"), ("RequestTimeout", value)), directory);
+
+        Assert.Equal(on, settings.IsOn);
+        if (!on)
+        {
+            Assert.True(settings.IsMisconfigured);
+            Assert.Contains("at most 100 s", settings.OffReason, StringComparison.Ordinal);
+        }
     }
 
     [Theory]
@@ -213,6 +234,47 @@ public sealed class SplunkSinkSettingsTests : IDisposable
         Assert.False(settings.IsOn);
         Assert.True(settings.IsMisconfigured);
         Assert.Contains("doesn't bind", settings.OffReason, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("relative/content-root")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void AnAbsoluteCaFile_IsLoaded_WhateverTheContentRoot(string? contentRoot)
+    {
+        // Path.GetFullPath(path, basePath) throws for a base path that isn't fully qualified, even when path is absolute.
+        var path = WriteCaFile();
+
+        using var settings = Disposable(SplunkSinkSettings.Check(
+            new SplunkOptions { Url = "https://127.0.0.1:8088", Token = "t", TrustedCaFile = path }, contentRoot!));
+
+        Assert.True(settings.Value.IsOn, settings.Value.OffReason);
+        Assert.Equal("CN=Test CA", settings.Value.TrustedCa?.Subject);
+    }
+
+    [Theory]
+    [InlineData("relative/content-root")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void ARelativeCaFile_WithoutAnAbsoluteContentRoot_IsOff_NotAnException(string? contentRoot)
+    {
+        var settings = SplunkSinkSettings.Check(
+            new SplunkOptions { Url = "https://127.0.0.1:8088", Token = "t", TrustedCaFile = "dev-ca.pem" }, contentRoot!);
+
+        Assert.False(settings.IsOn);
+        Assert.True(settings.IsMisconfigured);
+        Assert.Contains("content root", settings.OffReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ACaPathNoFileSystemAccepts_IsOff_NotAnException()
+    {
+        var settings = SplunkSinkSettings.Check(
+            new SplunkOptions { Url = "https://127.0.0.1:8088", Token = "t", TrustedCaFile = "dev\0ca.pem" }, directory);
+
+        Assert.False(settings.IsOn);
+        Assert.True(settings.IsMisconfigured);
+        Assert.Contains("not a valid path", settings.OffReason, StringComparison.Ordinal);
     }
 
     [Fact]

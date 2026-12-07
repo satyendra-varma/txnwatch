@@ -31,16 +31,24 @@ public static partial class SplunkLogging
 
         var o = settings.Options;
         var formatter = new HecEventFormatter(Environment.MachineName, service, environment, o.Index, o.SourceType);
-        var sink = new EventCollectorSink(settings.Url!.ToString(), o.Token!, EventEndpoint, formatter, CreateHandler(settings.TrustedCa));
-
-        return writeTo.Sink(sink, new BatchingOptions
+        var sink = new EventCollectorSink(settings.Url!.ToString(), o.Token!, EventEndpoint, formatter, CreateSinkHandler(settings.TrustedCa, o.RequestTimeout));
+        var batching = new BatchingOptions
         {
             BatchSizeLimit = o.BatchSizeLimit,
             BufferingTimeLimit = o.BufferingTimeLimit,
             QueueLimit = o.QueueLimit,
             RetryTimeLimit = o.RetryTimeLimit,
             EagerlyEmitFirstEvent = true,
-        });
+        };
+
+        // The sink masks account ids itself: a sub-logger with the masking enricher in front of it, so Splunk never
+        // depends on the caller remembering the root logger's enricher (the formatter masks only Message and
+        // Exception). The sub-logger gets a copy of each event, so masking twice changes nothing, and Verbose because a
+        // sub-logger's own minimum level is Information: the root logger's level already decides what gets here.
+        return writeTo.Logger(lc => lc
+            .MinimumLevel.Verbose()
+            .Enrich.With<AccountIdMaskingEnricher>()
+            .WriteTo.Sink(sink, batching));
     }
 
     /// <summary>
@@ -63,6 +71,26 @@ public static partial class SplunkLogging
         }
 
         return handler;
+    }
+
+    /// <summary>
+    /// The sink's handler: <see cref="CreateHandler"/>, with every request bounded by <paramref name="requestTimeout"/>
+    /// (the connect timeout too, if it's shorter). Without it, an HEC endpoint that completes TLS and then never answers
+    /// (a hung splunkd, a load balancer whose backend is gone) holds each batch for HttpClient's default 100 s, and
+    /// <c>Log.CloseAndFlushAsync()</c> at the end of Program waits for the batch in flight and then tries once more:
+    /// measured, more than 60 s before the process could exit. Logging must never slow the monitor, its shutdown
+    /// included. With the timeout, a failed request is an ordinary failed batch: retried with backoff, or dropped
+    /// at shutdown.
+    /// </summary>
+    internal static HttpMessageHandler CreateSinkHandler(X509Certificate2? trustedCa, TimeSpan requestTimeout)
+    {
+        var inner = CreateHandler(trustedCa);
+        if (requestTimeout < inner.ConnectTimeout)
+        {
+            inner.ConnectTimeout = requestTimeout;
+        }
+
+        return new RequestTimeoutHandler(requestTimeout) { InnerHandler = inner };
     }
 
     /// <summary>
@@ -89,7 +117,7 @@ public static partial class SplunkLogging
 
         if (settings.IsOn)
         {
-            var url = settings.Url!.OriginalString;
+            var url = WithoutCredentials(settings.Url!, includePath: true);
             var trust = settings.TrustedCa is null ? "the OS trust store" : "the dev CA only";
             LoggingOn(logger, url, settings.Options.Index, trust);
         }
@@ -97,6 +125,17 @@ public static partial class SplunkLogging
         {
             LoggingOff(logger, settings.IsMisconfigured ? LogLevel.Warning : LogLevel.Information, settings.OffReason ?? "unknown reason");
         }
+    }
+
+    /// <summary>
+    /// A URL fit for a log line: scheme, host, port and (if asked) path, never user info or query. A configured
+    /// <c>https://user:password@host</c> shouldn't reach the console or Splunk.
+    /// </summary>
+    internal static string WithoutCredentials(Uri uri, bool includePath)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        var path = includePath && uri.AbsolutePath != "/" ? uri.AbsolutePath : string.Empty;
+        return $"{uri.Scheme}://{uri.Authority}{path}";
     }
 
     [LoggerMessage(EventId = 9000, Level = LogLevel.Information, Message = "Splunk logging on: {SplunkUrl}, index {SplunkIndex}, TLS trusting {TlsTrust}")]

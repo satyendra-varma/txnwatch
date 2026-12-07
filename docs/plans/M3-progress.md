@@ -1,5 +1,9 @@
 # M3 progress: handover for commits 8 and 9
 
+> **Superseded (end of M3):** commits 8 and 9 are done. The measured results, the run A slowdown investigation and
+> the fixes are in BUILD_NOTES.md (the M3 sections and "Verified on this machine"); the current state is in
+> CLAUDE.md, Status. This file stays as the handover it was.
+
 Written 2026-12-05 (evening, MST) at the end of the build session, so commits 8 and 9 can run in a fresh context
 from this file and [M3-plan.md](M3-plan.md). Branch `m3-splunk`, nothing pushed. Times are MST (UTC−7) unless marked
 UTC; Splunk stores UTC.

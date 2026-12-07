@@ -32,6 +32,12 @@ public class AccountIdMaskingTests
     public void MaskProperty_NonStringScalarNamedAccountId_IsMaskedToo() =>
         Assert.Equal("****2345", TextOf(AccountIdMasking.MaskProperty("AccountId", new ScalarValue(12345))));
 
+    [Theory]
+    [InlineData("accountId")]
+    [InlineData("ACCOUNTID")]
+    public void MaskProperty_TheNameInAnyCase_MasksByName_EvenAValueWithNoKnownFormat(string name) =>
+        Assert.Equal("****1234", TextOf(AccountIdMasking.MaskProperty(name, new ScalarValue("CUST-991234"))));
+
     [Fact]
     public void MaskProperty_NullAccountId_StaysTheSameInstance()
     {

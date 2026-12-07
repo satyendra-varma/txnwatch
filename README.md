@@ -247,7 +247,7 @@ so the next successful one can be up to ~40 s away.) The report afterwards: 0 du
 
 ### Tests
 
-1,174 tests: 333 unit test methods, which the runner reports as 1,165 cases because theories run once per input
+1,206 tests: 352 unit test methods, which the runner reports as 1,197 cases because theories run once per input
 (mostly 25 random seeds per scenario), and 9 integration tests. Seven of them start their own Kafka and PostgreSQL
 containers with Testcontainers, so Docker must be running; they take about 2 minutes and don't touch the compose
 stack. The other two need the compose Splunk and report themselves skipped unless you ask for them (see
@@ -334,8 +334,9 @@ Wait until `splunk` is `healthy` and `splunk-certs` and `splunk-init` are `Exite
 docker compose --profile splunk ps -a
 ```
 
-`splunk-certs` created a private development CA in `docker/splunk/certs/` (git-ignored); HEC and the REST port serve
-a certificate signed by it, and the apps trust that CA and nothing else. `splunk-init` created the HEC token, limited
+`splunk-certs` created a private development CA in `docker/splunk/certs/` (git-ignored; the CA's private key is in
+`docker/splunk/ca-key/`, which only `splunk-certs` mounts); HEC and the REST port serve a certificate signed by it,
+and the apps trust that CA and nothing else. `splunk-init` created the HEC token, limited
 to the `txnwatch` index.
 
 Give the apps the token. This copies `SPLUNK_HEC_TOKEN` from `.env` into your user-secrets
@@ -351,7 +352,7 @@ app.
 ### Follow a transaction
 
 Start the monitor as usual. Its first lines say where its logs go:
-`Splunk logging on: https://127.0.0.1:8088/, index txnwatch, TLS trusting the dev CA only`. Then fire the demos:
+`Splunk logging on: https://127.0.0.1:8088, index txnwatch, TLS trusting the dev CA only`. Then fire the demos:
 
 ```powershell
 dotnet run --project src/TxnWatch.Generator -- demo all
@@ -393,8 +394,9 @@ docker compose stop splunk
 ```
 
 Both programs keep working; each prints at most one `[Splunk logging] …` line a minute, and logging never waits
-for Splunk. Start it again and the queued events arrive (nothing is lost for an outage under about 10 minutes, as
-long as the programs keep running):
+for Splunk. Start it again and the queued events arrive. A 2-minute outage lost nothing when measured; the configured
+limits are 10 minutes of retries (`RetryTimeLimit`) and 10,000 queued events (`QueueLimit`), and the programs must
+keep running, since the queue is in memory:
 
 ```powershell
 docker compose --profile splunk start splunk
@@ -402,10 +404,13 @@ docker compose --profile splunk start splunk
 
 What is lost in longer outages is in [BUILD_NOTES](BUILD_NOTES.md#what-is-lost-when-splunk-is-down-measured).
 
-Splunk needs more than compose's default 10 seconds to shut down, so `docker compose stop splunk` kills it, and its
-next start repairs its indexes first. That repair can saturate the disk Docker shares with PostgreSQL, and the monitor
-can then fall up to a minute behind while Splunk starts (its commits wait for the disk, not for Splunk). The
-measurements are in [BUILD_NOTES](BUILD_NOTES.md#logging-must-never-slow-the-monitor-the-run-a-slowdown-investigated).
+`docker compose stop splunk` takes 15–20 s: compose gives Splunk up to 2 minutes to shut down cleanly instead of
+killing it after the default 10 s. A killed Splunk repairs its indexes at its next start, which can saturate the disk
+Docker shares with PostgreSQL and make the monitor fall up to a minute behind (its commits wait for the disk, not for
+Splunk; [measured](BUILD_NOTES.md#logging-must-never-slow-the-monitor-the-run-a-slowdown-investigated)).
+
+If you change the `splunk` service in `docker-compose.yml`, stop Splunk **before** `docker compose --profile splunk
+up -d`: recreating a running Splunk killed it 1 second after asking it to stop.
 
 ### The Splunk end-to-end test
 
@@ -432,7 +437,7 @@ docker compose --profile splunk rm -s -f splunk splunk-certs splunk-init
 docker volume rm txnwatch_splunk-etc txnwatch_splunk-var
 ```
 
-To also make new certificates, delete `docker/splunk/certs/` first.
+To also make new certificates, delete `docker/splunk/certs/` and `docker/splunk/ca-key/` first.
 
 ## Configuration
 
@@ -456,8 +461,9 @@ Any value can be overridden on the command line (`--Section:Key value`) or with 
 | `RandomSeed` | none | Repeats a run's amounts, timings and choices (ids are always fresh) |
 | `FlushTimeout` | `00:00:10` | How long shutdown waits for in-flight messages |
 
-Per-message delivery logs (`Delivered … to partition … at offset …`) are at Debug level and shown in the
-`Development` environment, which `dotnet run` uses via `launchSettings.json`.
+Per-message logs (the generator's `TransactionProduced`, `Delivered … to partition … at offset …`, and the monitor's
+`TransactionProcessed`) are at Debug level and shown in the `Development` environment, which `dotnet run` uses via
+`launchSettings.json`.
 
 ### Monitor
 
@@ -501,6 +507,7 @@ an environment turns it on; `appsettings.Development.json` does.
 | `BatchSizeLimit` | `100` | Events per request |
 | `BufferingTimeLimit` | `00:00:02` | A partial batch goes out after this |
 | `RetryTimeLimit` | `00:10:00` | A failing batch is retried with backoff until this, then dropped |
+| `RequestTimeout` | `00:00:10` | One request to HEC, answer included. Bounds how long a hung Splunk can hold a batch, and the program's exit |
 
 Anything wrong in the section (no token, a plain-http Url, a missing CA file, a value that doesn't parse) turns
 Splunk off with one `Splunk logging off: <reason>` warning at startup, and the program runs with console logging.
@@ -600,16 +607,19 @@ Set `SPLUNK_WEB_PORT`, `SPLUNK_HEC_PORT` or `SPLUNK_MGMT_PORT` in your `.env`. I
 
 Without the two licence lines uncommented in your `.env`, Splunk doesn't start: the image requires both. The trial
 runs 60 days
-from the first start (on the build machine, until 2027-02-04). After that, Splunk falls back to its Free licence:
-logs still arrive and the dashboard works, but the dead-letter alert never fires, the web UI has no login, and
-`splunk-init` and the Splunk end-to-end tests fail, because Free refuses remote REST logins. Start a new trial by
-removing Splunk's data ([Remove Splunk's data only](#remove-splunks-data-only)).
+from the first start (on the build machine, until 2027-02-04). An expired trial doesn't become the Free licence by
+itself: you'd switch to Free in the web UI, and Free isn't enough here either. Logs still arrive and the dashboard
+works, but the dead-letter alert never fires, the web UI has no login, and `splunk-init` and the Splunk end-to-end
+tests fail, because Free refuses remote REST logins
+([measured](BUILD_NOTES.md#licences-trial-vs-free-measured)). Start a new trial instead, by removing Splunk's data
+([Remove Splunk's data only](#remove-splunks-data-only)).
 
 ### Splunk: certificate errors
 
-`splunk-certs` makes the dev CA and Splunk's certificate once, valid for a year, in `docker/splunk/certs/`. To make
-new ones, stop Splunk, delete that folder, and run `docker compose --profile splunk up -d` again; both programs
-pick up the new CA at their next start.
+`splunk-certs` makes the dev CA and Splunk's certificate once, valid for a year, in `docker/splunk/certs/` (the CA's
+key in `docker/splunk/ca-key/`). It keeps existing ones, even expired, and prints their expiry dates at every start:
+`docker logs txnwatch-splunk-certs`. To make new ones, stop Splunk, delete both folders, and run
+`docker compose --profile splunk up -d` again; both programs pick up the new CA at their next start.
 
 ### Splunk was killed (`OOMKilled`) or is slow
 
@@ -627,7 +637,7 @@ docker exec -u splunk txnwatch-splunk /opt/splunk/bin/splunk btool props list tx
 
 ### No events in Splunk
 
-Look at the first lines of the monitor or the generator. `Splunk logging on: https://127.0.0.1:8088/, …` means it's
+Look at the first lines of the monitor or the generator. `Splunk logging on: https://127.0.0.1:8088, …` means it's
 sending; `Splunk logging off: <reason>` says what's missing, most often the token (run
 `./scripts/Set-SplunkDevSecrets.ps1`). Lines starting with `[Splunk logging]` are the sink's own errors, at most one
 a minute. Search with a time range that covers the run: `index=txnwatch` over "Last 15 minutes".

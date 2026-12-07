@@ -142,7 +142,8 @@ services:
 
   splunk-certs:
     # Creates the private dev CA and Splunk's server certificate in docker/splunk/certs/ (git-ignored), only if
-    # missing. Uses the OpenSSL bundled with Splunk.
+    # missing. Uses the OpenSSL bundled with Splunk. The CA's private key goes to docker/splunk/ca-key/ (git-ignored
+    # too), which only this container mounts.
     image: *splunk-image
     profiles: [splunk]
     container_name: txnwatch-splunk-certs
@@ -153,6 +154,7 @@ services:
     volumes:
       - ./docker/splunk/make-dev-certs.sh:/scripts/make-dev-certs.sh:ro
       - ./docker/splunk/certs:/certs
+      - ./docker/splunk/ca-key:/ca-key
     restart: "no"
 
   splunk:
@@ -184,12 +186,16 @@ services:
       # minutes on a read-only mount. What Splunk or the UI writes back (local/, metadata/local.meta) is git-ignored.
       - ./docker/splunk/apps/txnwatch:/opt/splunk/etc/apps/txnwatch
       - ./docker/splunk/default.yml:/tmp/defaults/default.yml:ro
-      # Outside /opt/splunk, so the certificates can stay read-only.
+      # Outside /opt/splunk, so the certificates can stay read-only. Certificates only: the CA's key isn't in there.
       - ./docker/splunk/certs:/opt/txnwatch-certs:ro
     deploy:
       resources:
         limits:
           memory: 2g
+    # Compose's default is 10 s after SIGTERM, then SIGKILL. splunkd needs longer to shut down: with the default,
+    # `docker compose stop splunk` always ended in exit 137, and the next start was "dirty" (hot buckets checked
+    # and repaired, heavy disk I/O while the apps run). Measured clean stop: see BUILD_NOTES.
+    stop_grace_period: 2m
     healthcheck:
       # The image's own check (splunkd answers on 8089 once provisioning finished). The first start on a new
       # volume took 10.5 minutes on the build machine (6 of them in "Start Splunk via CLI"), so the start period is
