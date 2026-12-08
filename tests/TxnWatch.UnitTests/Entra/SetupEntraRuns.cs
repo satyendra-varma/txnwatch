@@ -83,7 +83,7 @@ internal static class SetupEntraRuns
     private static Task<ScriptRun> Start(string host, string scenario, string mode) =>
         Runs.GetOrAdd((host, scenario, mode), key => new Lazy<Task<ScriptRun>>(() => Task.Run(() => RunAsync(key.Host, key.Scenario, key.Mode)))).Value;
 
-    private static string? HostPath(string host)
+    internal static string? HostPath(string host)
     {
         if (host == WindowsPowerShell)
         {

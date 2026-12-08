@@ -12,11 +12,16 @@ real customers or real money.
   message is recognised and skipped), sends messages that can never succeed to a dead-letter topic, and pauses
   instead of failing while PostgreSQL is down. A `report` command proves after a crash that nothing was missed and
   nothing was alerted twice.
-- **Milestone 3 (this one):** logs from both programs go to a local **Splunk** (optional, its own compose profile)
+- **Milestone 3:** logs from both programs go to a local **Splunk** (optional, its own compose profile)
   through its HTTP Event Collector, over verified TLS, with account ids masked. Every transaction carries one
   **TraceId** from the generator through Kafka to the monitor's logs, its database row, its alert and its dead
   letter, so one search shows a single transaction's whole journey. A Splunk app in the repo adds a dashboard, saved
   searches and a dead-letter alert.
+- **Milestone 4 (this one):** `TxnWatch.Api`, where a signed-in reviewer lists alerts and closes them, protected by
+  **Microsoft Entra ID** with two app roles (reader, reviewer). A reader closing an alert gets 403; a reviewer gets
+  200, and the alert records who (from the token), when, the outcome and the reason. Two reviewers closing the same
+  alert at once: one 200, one 409. Entra is set up by hand with a [portal guide](docs/entra/setup-by-hand.md), and
+  checked (or recreated) by `scripts/Setup-Entra.ps1`.
 
 See [BUILD_NOTES.md](BUILD_NOTES.md) for every design decision and what each one simplifies.
 
@@ -31,13 +36,18 @@ See [BUILD_NOTES.md](BUILD_NOTES.md) for every design decision and what each one
 │ TxnWatch.Monitor     │ ── dead letters ▶│                               │
 │  group aml-monitor   │                  │ postgres 18                   │
 │  rules → alerts      │ 127.0.0.1:5435 ─▶│  transactions, alerts         │
-│  report              │                  │  (trace_id on both)           │
-└──────────────────────┘                  ├ - - - - profile "splunk" - - -┤
-  both programs' logs, JSON over HTTPS    │ splunk 10.6.2                 │
-  (HEC, 127.0.0.1:8088, token) ─────────▶ │  index txnwatch, TxnWatch app │
-                                          │  web UI ◀── 127.0.0.1:8000    │
-                                          │ splunk-certs, splunk-init     │
+│  report              │             ┌──▶ │  (trace_id on both; review    │
+└──────────────────────┘             │    │   columns on alerts, M4)      │
+┌──────────────────────┐ list, view, │    │                               │
+│ TxnWatch.Api (M4)    │ close ──────┘    │                               │
+│  https://localhost:  │                  ├ - - - - profile "splunk" - - -┤
+│  7243, /scalar/v1    │                  │ splunk 10.6.2                 │
+└──────────────────────┘                  │  index txnwatch, TxnWatch app │
+  all three programs' logs, JSON over     │  web UI ◀── 127.0.0.1:8000    │
+  HTTPS (HEC, 127.0.0.1:8088, token) ───▶ │ splunk-certs, splunk-init     │
                                           └───────────────────────────────┘
+ Microsoft Entra ID (cloud): the docs page signs users in (authorization code + PKCE);
+ the API checks their tokens against Entra's published keys. Nothing of Entra runs locally.
 ```
 
 (Ports as in `.env.example`; without a `.env` the defaults would be 8080 and 5432. Splunk's REST port, 8089, is
@@ -65,6 +75,9 @@ real-world false-positive rates. See [BUILD_NOTES](BUILD_NOTES.md#normal-traffic
 - Free ports **9092** (Kafka), **8081** (Kafka UI) and **5435** (PostgreSQL), or whatever you set in `.env`.
 - Only for [Splunk](#splunk-milestone-3-optional): another **7.82 GB of disk** for its image, about **1.5 GB of
   RAM**, and ports 8000, 8088 and 8089. Without it, both programs log to the console only.
+- Only for [the alerts API](#the-alerts-api-milestone-4): a Microsoft Entra directory you administer (Entra ID Free
+  is enough: no Azure subscription, nothing billed), the **Azure CLI**, the ASP.NET Core dev certificate trusted, and
+  port **7243** free.
 - Only if you change the database schema: `dotnet tool restore` once, for the pinned EF Core tools (see
   [Changing the database schema](#changing-the-database-schema)). Running the apps doesn't need it: in
   Development the monitor applies its migrations itself.
@@ -247,11 +260,13 @@ so the next successful one can be up to ~40 s away.) The report afterwards: 0 du
 
 ### Tests
 
-1,206 tests: 352 unit test methods, which the runner reports as 1,197 cases because theories run once per input
-(mostly 25 random seeds per scenario), and 9 integration tests. Seven of them start their own Kafka and PostgreSQL
-containers with Testcontainers, so Docker must be running; they take about 2 minutes and don't touch the compose
-stack. The other two need the compose Splunk and report themselves skipped unless you ask for them (see
-[The Splunk end-to-end test](#the-splunk-end-to-end-test)). What each test class covers is in
+1,705 tests: 513 unit test methods, which the runner reports as 1,522 cases because theories run once per input
+(mostly 25 random seeds per scenario), and 122 integration test methods (183 cases). Most integration tests start
+their own Kafka and PostgreSQL containers with Testcontainers, so Docker must be running; they take about 2¼ minutes
+and don't touch the compose stack. The API's integration tests sign their own test tokens, so they never need Entra.
+Five report themselves skipped unless you ask for them: two need the compose Splunk (see
+[The Splunk end-to-end test](#the-splunk-end-to-end-test)), three need real tokens (see
+[The optional real-token test](#the-optional-real-token-test)). What each test class covers is in
 [BUILD_NOTES](BUILD_NOTES.md#tests-and-ci).
 
 ```powershell
@@ -439,6 +454,184 @@ docker volume rm txnwatch_splunk-etc txnwatch_splunk-var
 
 To also make new certificates, delete `docker/splunk/certs/` and `docker/splunk/ca-key/` first.
 
+## The alerts API (Milestone 4)
+
+`TxnWatch.Api` lists AML alerts and closes them, for signed-in reviewers only. Sign-in is Microsoft Entra ID's job:
+the API never sees a password, it checks the token Entra signed. Two app roles decide what a user may do:
+`Alerts.Reader` (list and view) and `Alerts.Reviewer` (list, view and close). How each Entra piece compares with a
+home-made JWT + roles setup is in [BUILD_NOTES](BUILD_NOTES.md#entra-id-for-a-jwt--rbac-developer).
+
+| Endpoint | Who | Answers |
+|---|---|---|
+| `GET /alerts` | reader or reviewer | `status` (Open, Closed, All; default Open), `rule`, `from`/`to`, `page`, `pageSize`; newest first |
+| `GET /alerts/{id}` | reader or reviewer | the alert, its transaction, its review, `traceId` and a `splunkSearchUrl` to its journey |
+| `POST /alerts/{id}/close` | reviewer | body `{ "outcome": "FalsePositive" \| "Escalated", "reason": "…" }`; 409 if already closed |
+| `GET /health/live`, `GET /health/ready` | anyone | `Healthy` or `Unhealthy` (ready = PostgreSQL up and the schema current) |
+
+Errors are Problem Details (`application/problem+json`) with a `traceId` you can search for in Splunk.
+
+### What it needs
+
+- A Microsoft Entra directory you administer. Entra ID Free is enough: M4 creates no Azure resources, so nothing is
+  billed and no subscription is needed.
+- The Azure CLI. If `az version` doesn't answer:
+
+```powershell
+winget install --exact --id Microsoft.AzureCLI
+```
+
+- The ASP.NET Core dev certificate, trusted (the API listens on `https://localhost:7243` only):
+
+```powershell
+dotnet dev-certs https --trust
+```
+
+### Set up Entra
+
+Two ways to the same result. Both create only objects named `TxnWatch*` and never change directory-wide settings.
+
+- **By hand, to learn it:** [docs/entra/setup-by-hand.md](docs/entra/setup-by-hand.md), steps 0–13. Each step says
+  what to click, what it does, and what it is in a home-made JWT world.
+- **By script:** `scripts/Setup-Entra.ps1` creates the two app registrations, the scope, the roles, the redirect URI,
+  the permissions, admin consent and the role assignments, from `scripts/entra/txnwatch-entra.json`. It never creates
+  users or touches passwords: create `txnwatch-reader` and `txnwatch-reviewer` in the portal first (guide step 1).
+
+Either way, sign in with the Azure CLI (a browser opens; sign in as the directory's admin), then check:
+
+```powershell
+az login --tenant <tenant id> --allow-no-subscriptions
+```
+
+```powershell
+.\scripts\Setup-Entra.ps1 -Check
+```
+
+`-Check` reads everything and changes nothing: one line per item (`OK`, `MISSING`, `DIFFERS`, `EXTRA`, `FAIL`), exit
+code 0 when everything matches, 1 on drift, 2 when it can't start (not signed in, wrong tenant, no az). Without
+`-Check` the script creates what's missing; changing or removing anything that exists needs `-Force`.
+
+Then store the tenant and client IDs in your user-secrets (keys `Entra:TenantId`, `Entra:ApiClientId`,
+`Entra:DocsClientId`, store `txnwatch-dev`). With `-Check` on, Entra stays untouched:
+
+```powershell
+.\scripts\Setup-Entra.ps1 -Check -WriteUserSecrets
+```
+
+Each test user signs in once at https://myaccount.microsoft.com (a private window) to register Microsoft
+Authenticator: security defaults require it (guide step 11).
+
+### Run it
+
+The API reads alerts the monitor wrote, so start the stack, then run the monitor once in Development: it applies the
+`AddAlertReview` migration (the API never migrates). `demo all` gives you four fresh alerts to close.
+
+```powershell
+docker compose up -d
+```
+
+```powershell
+dotnet run --project src/TxnWatch.Monitor
+```
+
+```powershell
+dotnet run --project src/TxnWatch.Generator -- demo all
+```
+
+Then, in another terminal:
+
+```powershell
+dotnet run --project src/TxnWatch.Api
+```
+
+It starts on `https://localhost:7243` and logs the database schema it found. Without a token, only the health probes
+answer:
+
+```powershell
+Invoke-RestMethod https://localhost:7243/health/ready
+```
+
+### The demo: 401, 403, 200, 409
+
+Open `https://localhost:7243/scalar/v1` (the docs page, Development only). Use a new private window for each user:
+Entra remembers the last sign-in. Scalar opens the sign-in in a popup; allow popups for `localhost`.
+
+1. **Not signed in:** `GET /alerts` → **401** with a `WWW-Authenticate: Bearer` header.
+2. **Authorize** as `txnwatch-reader`: `GET /alerts` → **200**. Pick an alert's `id`; `GET /alerts/{id}` → **200**,
+   with its `traceId` and a `splunkSearchUrl` (null for alerts from before M3, or when `Alerts:SplunkWebUrl` isn't set).
+3. Still the reader: `POST /alerts/{id}/close` → **403**, whatever the body.
+4. **Authorize** as `txnwatch-reviewer` (new private window): `POST /alerts/{id}/close` with
+   `{ "outcome": "FalsePositive", "reason": "Customer's payroll deposit, confirmed with the branch." }` → **200**, with
+   `closedAt` and `closedBy` (your oid and name, taken from the token, never from the body).
+5. Close the same alert again → **409** "Alert already closed", with who closed it, when, and the outcome.
+6. The row, as stored:
+
+```powershell
+docker exec txnwatch-postgres psql -U txnwatch -d txnwatch -c "SELECT id, status, outcome, closed_at, closed_by_oid, closed_by_name, close_reason FROM alerts WHERE status = 'Closed'"
+```
+
+Wrong bodies give **400** naming the field: a reason under 10 characters, a missing outcome, or a `closedBy` you
+tried to set yourself.
+
+If Splunk is running, the API's logs arrive under `service=txnwatch-api`: one line per request with `UserOid` (never
+a name, an email or a token), and an `AlertClosed` event whose `AlertTraceId` is the alert's own TraceId. So the saved
+search "follow a trace" for that id shows the transaction's journey and its review.
+
+### Look inside a token
+
+In the browser's DevTools (F12) > **Network**, before you click Authorize: after sign-in, the `POST` to
+`…/oauth2/v2.0/token` holds the `access_token` in its **Response**. Copy the token (or the whole response), then:
+
+```powershell
+.\scripts\Show-TokenClaims.ps1 -ClearClipboard
+```
+
+It reads the clipboard, so the token never lands in a command line or PowerShell's history. It decodes it locally,
+prints every claim (never the token), and says what the API will make of it: `aud` = the API's client id (compared
+with your user-secrets), `iss` = your tenant's v2 issuer, `scp` = `Alerts.Access`, `roles`, `oid`, expiry, `name`.
+It doesn't check the signature; only the API can. https://jwt.io decodes in the browser too, if you prefer: test
+users' tokens only. A token is a bearer credential for its 60–90 minutes; never paste one into chat, an issue or a
+log.
+
+### The optional real-token test
+
+Integration tests sign their own test tokens with a key made up for each run, so they never need Entra. One class
+checks the running API with real tokens instead, and reports itself skipped without them (as in CI). With the API
+running, copy the reader's `access_token` (the value only) and run the first line, then the reviewer's and the
+second. Build before you start the API (a running API locks its own `bin` folder), then run the one class:
+
+```powershell
+$env:TXNWATCH_ENTRA_READER_TOKEN = Get-Clipboard
+```
+
+```powershell
+$env:TXNWATCH_ENTRA_REVIEWER_TOKEN = Get-Clipboard
+```
+
+```powershell
+tests/TxnWatch.IntegrationTests/bin/Debug/net10.0/TxnWatch.IntegrationTests.exe -class TxnWatch.IntegrationTests.Api.RealEntraTokenTests
+```
+
+```powershell
+Remove-Item Env:TXNWATCH_ENTRA_READER_TOKEN, Env:TXNWATCH_ENTRA_REVIEWER_TOKEN
+```
+
+It checks 401 without a token, 200 for both users' `GET /alerts`, 403 for the reader's close, and 404 for the
+reviewer's close of a random id (authorized, nothing changed). It never prints a token. `TXNWATCH_API_URL` points it
+elsewhere (default `https://localhost:7243`).
+
+### If sign-in fails
+
+| Error | Meaning | Fix (guide step) |
+|---|---|---|
+| **AADSTS50105** | The user isn't assigned to the app, and "Assignment required" is Yes (never shown to a Global Administrator: the setting doesn't apply to them) | 7: assign the user a role |
+| **AADSTS65001** | No consent for the docs app's permissions | 9: Grant admin consent |
+| **AADSTS9002326** | The redirect URI is on the Web platform | 8: put it on **Single-page application** |
+| **AADSTS50011** | The redirect URI doesn't match a registered one | 8: `https://localhost:7243/scalar/v1`, exactly |
+| **AADSTS500011** | The API wasn't found in this tenant | 3: wrong tenant, or the scope's `api://` id |
+| **401** with a token | Expired, or a token for another app or tenant | `Show-TokenClaims.ps1` names the claim |
+| **403** with a token | No TxnWatch role in `roles`, or no `Alerts.Access` in `scp` | 7 or 9; `Show-TokenClaims.ps1` says which |
+| The API won't start: `Entra:… must be a GUID` | The IDs aren't in your user-secrets | `.\scripts\Setup-Entra.ps1 -Check -WriteUserSecrets` |
+
 ## Configuration
 
 Any value can be overridden on the command line (`--Section:Key value`) or with an environment variable
@@ -513,17 +706,34 @@ Anything wrong in the section (no token, a plain-http Url, a missing CA file, a 
 Splunk off with one `Splunk logging off: <reason>` warning at startup, and the program runs with console logging.
 Logging never stops a program from starting.
 
+### API
+
+`src/TxnWatch.Api/appsettings.json`. The Splunk section is the same as the other programs'
+(`service=txnwatch-api`).
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `Entra:TenantId`, `Entra:ApiClientId`, `Entra:DocsClientId` | placeholders | Development: user-secrets (`scripts/Setup-Entra.ps1 -Check -WriteUserSecrets`). Elsewhere: `Entra__TenantId` and so on. Not secrets, but kept out of the repo. A placeholder stops the API at startup with the fix in the message; `DocsClientId` is needed only in Development (the docs page) |
+| `Entra:Instance` | `https://login.microsoftonline.com/` | Entra's sign-in host (sovereign clouds have their own) |
+| `Alerts:DefaultPageSize` / `Alerts:MaxPageSize` | `25` / `100` | `GET /alerts` paging |
+| `Alerts:SplunkWebUrl` | none; `http://127.0.0.1:8000` in Development | Splunk Web, for each alert's `splunkSearchUrl`. Unset: the link is null |
+| `ConnectionStrings:TxnWatch` | none; Development as the monitor's, with `Application Name=txnwatch-api` | The same database the monitor writes |
+
+The port, `https://localhost:7243`, is in `Properties/launchSettings.json` and in the Entra manifest (the docs app's
+redirect URI): change both together.
+
 ### Changing the database schema
 
-The EF Core tools are a local tool pinned in `.config/dotnet-tools.json`. Restore them once, then add a migration
-after changing the model:
+The model and its migrations live in `src/TxnWatch.Persistence`, shared by the monitor and the API; the monitor
+applies them. The EF Core tools are a local tool pinned in `.config/dotnet-tools.json`. Restore them once, then add a
+migration after changing the model:
 
 ```powershell
 dotnet tool restore
 ```
 
 ```powershell
-dotnet ef migrations add <Name> --project src/TxnWatch.Monitor
+dotnet ef migrations add <Name> --project src/TxnWatch.Persistence --startup-project src/TxnWatch.Monitor
 ```
 
 Outside Development, apply migrations with a bundle built by a pipeline (`dotnet ef migrations bundle`), not at
@@ -539,7 +749,10 @@ src/TxnWatch.Kafka         Kafka plumbing shared by both apps: producer settings
 src/TxnWatch.Observability Splunk settings check, HEC sink and TLS trust, event formatter, account-id masking,
                            rate-limited SelfLog, the ActivitySource both apps trace with.
 src/TxnWatch.Generator     Worker + demo command: scenarios, normal traffic, broken messages, Kafka producer.
-src/TxnWatch.Monitor       Consumer group, processing, DLQ, outage handling, EF Core persistence, report command.
+src/TxnWatch.Persistence   The EF Core model both apps share: TxnWatchDbContext, rows, migrations (M4).
+src/TxnWatch.Monitor       Consumer group, processing, DLQ, outage handling, migrations at startup, report command.
+src/TxnWatch.Api           The alerts API (M4): Entra JwtBearer, policies, command/query handlers with a validation
+                           decorator, Problem Details, health, the Development docs page (Scalar).
 tests/TxnWatch.UnitTests   Rules at their boundaries, scenarios through the real engine, contract, monitor logic,
                            masking, the HEC format, TLS trust, tracing.
 tests/TxnWatch.IntegrationTests   Testcontainers: Kafka round trip, and the monitor end to end against Kafka +
@@ -548,6 +761,11 @@ docker-compose.yml, docker/kafka/create-topics.sh   Local Kafka, topic provision
 docker/splunk/             Splunk (profile "splunk"): the dev-CA script, the token provisioning script, Splunk's
                            defaults, and apps/txnwatch, the Splunk app as code (index, props, searches, dashboard).
 scripts/Set-SplunkDevSecrets.ps1   Copies the HEC token from .env into the apps' user-secrets.
+scripts/entra/txnwatch-entra.json   The Entra setup's names and values: what the guide quotes, the script reads and
+                           the API's constants must equal (a test checks).
+scripts/Setup-Entra.ps1    Creates or checks (-Check) the Entra setup with the Azure CLI; -WriteUserSecrets.
+scripts/Show-TokenClaims.ps1   Decodes an access token from the clipboard, locally, without printing it.
+docs/entra/setup-by-hand.md   The portal guide.
 .env.example               Local compose settings (ports, PostgreSQL credentials, Splunk); copy to .env.
 .config/dotnet-tools.json  Pinned dotnet-ef.
 ```
@@ -574,10 +792,11 @@ locally installed PostgreSQL usually holds 5432, which is why the example uses 5
 A monitor was killed (`Stop-Process -Force`, a crash, a closed terminal) and the broker hasn't noticed yet. It hands
 the partitions over when the dead member's session times out. Ctrl+C avoids this.
 
-### `dotnet run` fails with "The file is locked by: TxnWatch.Monitor"
+### `dotnet run` fails with "The file is locked by: TxnWatch.Monitor" (or TxnWatch.Api)
 
-A monitor is running from the same build output, and the build can't overwrite its DLLs. Stop it first, or build
-once and use `dotnet run --no-build` (see [Two monitors](#two-monitors)).
+A monitor (or the API) is running from the same build output, and the build can't overwrite its DLLs. Stop it first
+(Ctrl+C), or build once and use `dotnet run --no-build` (see [Two monitors](#two-monitors)). A `dotnet build` of the
+whole solution or of the tests hits the same lock while the API runs, because the tests reference it.
 
 ### I see `__consumer_offsets` in Kafka UI
 

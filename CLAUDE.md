@@ -58,6 +58,12 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Stop Splunk with `docker compose stop splunk` (clean in 15–20 s, stop\_grace\_period 2m), never by killing it: a killed Splunk repairs its indexes at the next start, which stalls the shared disk and the monitor with it. Before an `up -d` that recreates Splunk (any change to its compose service), stop it first: compose's recreate killed it after 1 s.
 
+\- Entra (my real directory): change only `TxnWatch*` app registrations and `txnwatch-*` users. Never directory-wide settings (security defaults, Conditional Access, user settings), never passwords, never `az login`. I run `az login` and `scripts/Setup-Entra.ps1` against the tenant myself: tell me the command. Tenant and client IDs aren't secrets but stay out of the repo (user-secrets); test fixtures use fake GUIDs only.
+
+\- Tokens never go into chat, logs, commits or test output. Decode them locally with `scripts/Show-TokenClaims.ps1`, never on a website for me.
+
+\- The API runs on https://localhost:7243 (launchSettings.json and the Entra manifest's redirect URI: change both together). A running API locks src/TxnWatch.Api/bin, and the test projects reference it: build with `--artifacts-path .artifacts/<name>` while it runs, and never stop my API process.
+
 
 
 \## Commands
@@ -69,6 +75,16 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 \- Generator: `dotnet run --project src/TxnWatch.Generator` (demos: `-- demo list`, `-- demo <scenario>`, `-- demo all`)
 
 \- Monitor: dotnet run --project src/TxnWatch.Monitor (report: -- report)
+
+\- API: `dotnet run --project src/TxnWatch.Api` → https://localhost:7243. Docs page (Development): https://localhost:7243/scalar/v1. Anonymous: /health/live, /health/ready. User-secrets (store `txnwatch-dev`): `Entra:TenantId`, `Entra:ApiClientId`, `Entra:DocsClientId`.
+
+\- Entra check (read-only; exit 0 matches, 1 drift, 2 can't start): `.\scripts\Setup-Entra.ps1 -Check`; IDs into user-secrets without touching Entra: `.\scripts\Setup-Entra.ps1 -Check -WriteUserSecrets`. Its tests run the real script against a fake az (SetupEntraScriptTests).
+
+\- Decode a token from the clipboard, locally, without printing it: `.\scripts\Show-TokenClaims.ps1 -ClearClipboard`.
+
+\- New migration (model and migrations in Persistence; the Monitor applies them, the API never): `dotnet ef migrations add <Name> --project src/TxnWatch.Persistence --startup-project src/TxnWatch.Monitor`.
+
+\- Optional real-token test (API running, built before it started): `$env:TXNWATCH_ENTRA_READER_TOKEN = Get-Clipboard`, the same for `TXNWATCH_ENTRA_REVIEWER_TOKEN`, then `tests/TxnWatch.IntegrationTests/bin/Debug/net10.0/TxnWatch.IntegrationTests.exe -class TxnWatch.IntegrationTests.Api.RealEntraTokenTests`, then remove both variables. Without them it reports itself skipped.
 
 \- After a Windows reboot, Docker Desktop doesn't start by itself: `Start-Process "C:\Program Files\Docker\Docker\Docker Desktop.exe"`, wait until `docker info` answers, then `docker compose up -d`.
 
@@ -86,9 +102,11 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 
 
-\## Status (2026-12-06)
+\## Status (2026-12-07)
 
-\- M1 and M2 are merged to main (PR #2). M3 (Splunk and one TraceId end to end) is done on branch `m3-splunk`: commits 0–9, not pushed, not merged. Results, decisions and the run A slowdown investigation are in BUILD_NOTES; docs/plans/M3-plan.md is the plan and docs/plans/M3-progress.md the (superseded) handover. 1,206 tests (361 methods). Next per BUILD_NOTES "Not built yet": M4, after you merge M3.
+\- M1, M2 and M3 are merged to main. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is on branch `m4-entra`: commits 0–7, not pushed, not merged; sub-agent C's final check and its commit 8 are next. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,705 tests (635 methods); 5 skip without Splunk or real tokens. Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
+
+\- Entra (your directory): app registrations `TxnWatch API` and `TxnWatch API Docs`, users `txnwatch-reader` (Alerts.Reader) and `txnwatch-reviewer` (Alerts.Reviewer); `Setup-Entra.ps1 -Check` exit 0 (25 OK) on 2026-12-07. "Assignment required" is on the API's enterprise app only (G4: it refuses unassigned non-admins at sign-in; Global Administrators are exempt and get 403 from the API).
 
 \- The dev CA's private key is in docker/splunk/ca-key/ (git-ignored), which only `splunk-certs` mounts; docker/splunk/certs/ holds the certificates Splunk and the apps use.
 

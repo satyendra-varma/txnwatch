@@ -175,8 +175,12 @@ This step is on the *enterprise application*, not the app registration. They are
 (service principal) is the instance in your tenant: it holds who may use it (like your Roles table's assignments).
 
 1. Go to **Entra ID > Enterprise apps** and open `TxnWatch API`. (If it is not listed, remove any filter and search the name.)
-2. **Properties**: set **Assignment required?** to **Yes**, then **Save**. Now only assigned users and groups can
-   get a token for the API. Everyone else is refused at sign-in.
+2. **Properties**: set **Assignment required?** to **Yes**, then **Save**. Entra now refuses sign-in to this app
+   (AADSTS50105) for users who have no assignment, **except Global Administrators**, whom the setting doesn't apply
+   to ([Microsoft's AADSTS50105 article](https://learn.microsoft.com/en-us/troubleshoot/entra/entra-id/app-integration/error-code-aadsts50105-user-not-assigned-role)).
+   It also applies when the user signs in through another client: the docs app's sign-in asks for a token for this
+   API, and Entra refuses an unassigned user there (tested in step 12). Either way the API checks the `roles` claim
+   itself, so an exempt admin gets no further than a 403.
 3. **Users and groups > Add user/group**. Under **Users** select `txnwatch-reader`, then under **Select a role**
    choose `Alerts reader`. **Assign**. Repeat for `txnwatch-reviewer` with `Alerts reviewer`.
 
@@ -326,24 +330,49 @@ Then open `https://localhost:7243/scalar/v1` in a normal browser window.
 1. Click **Authorize**. Scalar opens the Microsoft sign-in in a popup: allow popups for `localhost` if the browser
    blocks it. Sign in as `txnwatch-reader` and approve the Authenticator prompt.
 2. Call `GET /alerts`. A signed-in reader gets a response.
-3. Now try an account that is **not** assigned: your admin account. Expect sign-in to fail with **AADSTS50105**
-   ("your administrator has configured the application ... to block users unless they are specifically granted access").
-   This is "Assignment required" at work (step 7).
+3. Optional: see both layers refuse an unassigned user.
+   - **Your admin account** (in a new private window). It isn't refused at sign-in: "Assignment required" doesn't
+     apply to Global Administrators. It gets a token without `roles`, and the API answers `GET /alerts` with
+     **403**: the API's own role check at work.
+   - **A non-admin.** Temporarily remove the reader's assignment (step 7, **Users and groups**), then sign in as the
+     reader in a new private window. Entra refuses the sign-in with **AADSTS50105**, naming `TxnWatch API`: the
+     setting on the API is enforced even though the user signs in through the docs app. Then assign `Alerts reader`
+     again and re-run `-Check` (step 10): exit code 0.
+
+   Both were seen on 2026-12-07 (BUILD_NOTES, "Assignment required"). The docs app itself doesn't need
+   "Assignment required": the API's setting already refuses non-admins, and admins would be exempt there too.
 
 *In your JWT world:* the token endpoint is your login endpoint. Refusing an unassigned user *there* is like your
 login rejecting a user who has no row in UserRoles, before any token is ever issued. The API's role policy is the
-second line of defence.
+check that holds whatever the token service does: your API checking roles itself.
 
-**Check your work:** the reader gets a token and `GET /alerts` returns 200; the unassigned admin gets AADSTS50105.
+**Check your work:** the reader gets a token and `GET /alerts` returns 200. If you tried the optional tests: your
+admin account gets 403 from the API, an unassigned reader gets AADSTS50105, and `-Check` is back to exit code 0.
 
 ---
 
-## Step 13. Decode a real token at jwt.ms
+## Step 13. Decode a real token on your machine
 
 Get the reader's access token: before clicking **Authorize**, open the browser's DevTools (F12) > **Network**. After
-sign-in, select the `POST` request to `.../oauth2/v2.0/token`; its **Response** holds `access_token`. Copy that value
-(not the `id_token` or `refresh_token`), paste it at https://jwt.ms (it decodes in your browser) and look for these
-claims:
+sign-in, select the `POST` request to `.../oauth2/v2.0/token`. In its **Response**, copy either the `access_token`
+value or the whole response (the script reads only `access_token` from it, never `id_token` or `refresh_token`).
+Then, from the repo root:
+
+```powershell
+.\scripts\Show-TokenClaims.ps1 -ClearClipboard
+```
+
+It reads the token from the clipboard, so the token never appears in a command line or in PowerShell's history. It
+decodes it locally (nothing is sent anywhere), prints the header and every claim, never the token itself, then the
+checks TxnWatch.Api makes: version, issuer, audience (compared with `Entra:ApiClientId` in your user-secrets), scope,
+roles, `oid`, expiry, `name`. `-ClearClipboard` overwrites the clipboard after reading. If Windows clipboard history
+is on (Win+V), it keeps its own copy: **Win+V > Clear all** removes it. The signature is not checked there: only the
+API can check it, against Entra's published keys.
+
+(The plan named jwt.ms, which is no longer running. https://jwt.io also decodes tokens in the browser. If you use it,
+paste only a test user's token, and remember that the page, not you, decides where the text goes.)
+
+Look for these claims:
 
 | Claim | What to expect | Your own JWT world |
 |---|---|---|
@@ -373,7 +402,8 @@ Compare it with one of your own JWTs side by side. Then decode the reviewer's to
 
 | Error | Meaning | Fix |
 |---|---|---|
-| **AADSTS50105** | The user isn't assigned to the app, and "Assignment required" is Yes. | Step 7: add the user under **Users and groups** with a role. (Expected for your unassigned admin.) |
+| **AADSTS50105** | The user isn't assigned to the app, and "Assignment required" is Yes. (Never for a Global Administrator: the setting doesn't apply to that role.) | Step 7: add the user under **Users and groups** with a role. |
+| **403 from the API** with a valid sign-in | The token has no TxnWatch role (`roles` missing), or no `Alerts.Access` in `scp`. | `.\scripts\Show-TokenClaims.ps1` names the missing claim. Step 7 (assignment) or step 9 (consent). |
 | **AADSTS65001** | No consent: the client hasn't been granted the permission. | Step 9: **Grant admin consent for <tenant>**. |
 | **AADSTS9002326** | Cross-origin token redemption is allowed only for the "Single-page application" client type. | Step 8: put the redirect URI on the **Single-page application** platform, not Web. |
 | **AADSTS50011** | The redirect URI in the request doesn't match one registered. | Step 8: compare the URI in the browser address bar with `https://localhost:7243/scalar/v1`, character for character, scheme and port included. |
