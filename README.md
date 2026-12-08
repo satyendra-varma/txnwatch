@@ -337,6 +337,22 @@ SPLUNK_START_ARGS=--accept-license
 SPLUNK_GENERAL_TERMS=--accept-sgt-current-at-splunk-com
 ```
 
+Make your own admin password and HEC token, before the first start (the password is set when Splunk's volume is
+created). This writes both into `.env` without showing them: a 64-hex-digit password and a new GUID, both from
+Windows' cryptographic random generator:
+
+```powershell
+$password = [guid]::NewGuid().ToString('N') + [guid]::NewGuid().ToString('N')
+$token = [guid]::NewGuid().ToString()
+(Get-Content .env) -replace '^SPLUNK_PASSWORD=.*', "SPLUNK_PASSWORD=$password" -replace '^SPLUNK_HEC_TOKEN=.*', "SPLUNK_HEC_TOKEN=$token" | Set-Content .env
+Remove-Variable password, token
+```
+
+`.env.example` leaves both empty. An empty or malformed value stops `splunk-certs` (before Splunk starts),
+`splunk-init` and `Set-SplunkDevSecrets.ps1` with a message. If your `.env` was copied from `.env.example` before 2026-12-08, it holds the development values this repo
+used to publish: replace them as above. Splunk keeps its password in its volume, so for an existing Splunk follow
+[rotating them](BUILD_NOTES.md#follow-up-2026-12-08-both-values-rotated-after-the-m4-pre-push-sweep) instead.
+
 Start everything, Splunk included:
 
 ```powershell
@@ -355,7 +371,8 @@ and the apps trust that CA and nothing else. `splunk-init` created the HEC token
 to the `txnwatch` index.
 
 Give the apps the token. This copies `SPLUNK_HEC_TOKEN` from `.env` into your user-secrets
-(`%APPDATA%\Microsoft\UserSecrets\txnwatch-dev\secrets.json`), once per machine:
+(`%APPDATA%\Microsoft\UserSecrets\txnwatch-dev\secrets.json`), once per machine and again after a new token (restart
+running apps then: they read it at start):
 
 ```powershell
 ./scripts/Set-SplunkDevSecrets.ps1

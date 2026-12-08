@@ -151,6 +151,10 @@ services:
     # One-shot: the image's own healthcheck (is splunkd up?) means nothing here.
     healthcheck:
       disable: true
+    environment:
+      # Only to check them before Splunk starts: empty, too short or not a GUID stops here with a message.
+      SPLUNK_PASSWORD: ${SPLUNK_PASSWORD:-}
+      SPLUNK_HEC_TOKEN: ${SPLUNK_HEC_TOKEN:-}
     volumes:
       - ./docker/splunk/make-dev-certs.sh:/scripts/make-dev-certs.sh:ro
       - ./docker/splunk/certs:/certs

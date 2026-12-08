@@ -1270,6 +1270,69 @@ Seq is the log server most .NET teams meet first. Splunk does the same job at ba
 - `btool` has to run as the `splunk` user (`docker exec -u splunk`): as root it shows only the defaults.
 - splunk-ansible also enables a `splunktcp://9997` input (forwarder traffic). It isn't published.
 
+#### Follow-up 2026-12-08: both values rotated after the M4 pre-push sweep
+- **Found:** the pre-push sweep before M4 (real identifiers in tracked files and in the branch's commits, values
+  read from user-secrets and `az`, never printed) found the HEC token in `.env.example`. It had been there since M3
+  commit `1b28e8d` (2026-12-05), with the admin password beside it, as "development values". Both were on the
+  public `main` since M3, and every `.env` copied from `.env.example` held them, this machine's too.
+- **What it exposed:** a Splunk bound to 127.0.0.1 with generated data. Small, but a published credential is dead
+  whatever it guards, and a token that can write into the index the dashboards and alerts read is a log-injection
+  door for anything that can reach the port.
+- **Rotated, not added beside:** both values were replaced on this machine on 2026-12-08, by a script that printed
+  statuses only:
+  1. The current password from `.env` logs in (HTTP 200); nothing changes otherwise.
+  2. A new password (64 hex digits, Python `secrets`) and a new token (`uuid4`) go into `.env` first (read back),
+     so a failure later can't leave a password that exists nowhere.
+  3. splunkd REST `POST /services/authentication/users/admin` with `oldpassword` (TLS verified against the dev CA):
+     200, then the old password 401 and the new one 200. `SPLUNK_PASSWORD` can't do this: it only seeds the
+     password when Splunk's `splunk-etc` volume is created.
+  4. `docker compose stop splunk` (clean), then `docker compose --profile splunk up -d splunk-init`: compose
+     recreated `splunk-certs`, `splunk` and `splunk-init` with the new `.env`. `splunk-init` found token `txnwatch`
+     with another value, **deleted** it and created it with the new one (its step 2), and its check found no other
+     enabled token.
+  5. `Set-SplunkDevSecrets.ps1` copied the new token into user-secrets.
+- **Verified (2026-12-08, 11 checks, all passed):** HEC with the old token → 403 "Invalid token" (code 4); with the
+  new token → 200 "Success", and the one test event (`service=txnwatch-rotation-check`) is in `txnwatch`. Login with
+  the old password → 401, the new one → 200. The token in user-secrets equals the one in `.env` (SHA-256 compared).
+  Splunk has exactly one HEC token, `http://txnwatch`, enabled, holding the new value; none holds the old one. The
+  three containers' environments hold the new values and not the old ones. Then `docker compose stop splunk` again.
+- **History left as is:** the old values stay in `1b28e8d` and in every later commit's history. Rewriting `main`
+  (`git filter-repo`) would change every hash since M3 and need a force push to a published branch, and it would
+  unpublish nothing: clones, forks and caches keep their copies, and GitHub serves a commit by its hash after it
+  leaves every branch. What matters is that the values no longer open anything. This is the usual order for a leak:
+  rotate first; a history rewrite is cosmetic.
+- **`.env.example` now has empty values:** you make your own (README, "Start it": two GUIDs from .NET's
+  cryptographically random `Guid.NewGuid()`). Empty, not "change-me": a guard refuses an empty value, but any text
+  would be accepted and become a password published with the repo. The guards:
+  - `splunk-certs` checks both before Splunk starts (password at least 8 characters, Splunk's default minimum; token
+    a GUID). It runs first (`service_completed_successfully`), so a bad value stops the chain before Splunk creates
+    its volume. Needed because the image only logs a warning for an empty `SPLUNK_PASSWORD` and starts anyway.
+  - `splunk-init` checks both again, and `Set-SplunkDevSecrets.ps1` the token; each message points to the README.
+  - Not `${SPLUNK_PASSWORD:?…}` in compose: compose interpolates every service in the file, those in inactive
+    profiles too (tested with Compose v5.1.4), so it would stop plain `docker compose up -d` (Kafka and PostgreSQL)
+    for everyone who doesn't use Splunk.
+  - `POSTGRES_PASSWORD` keeps its published development value: PostgreSQL holds generated data, on 127.0.0.1, and
+    `appsettings.Development.json` uses the same value (M2). Production has no password at all (managed identity, M5).
+- **`Set-SplunkDevSecrets.ps1` failed on Windows PowerShell 5.1 with a UTF-8 console** ("Could not parse the JSON
+  file"). 5.1 writes a native command's stdin with `[Console]::InputEncoding`, not `$OutputEncoding`, and when the
+  console's code page is 65001 (the shell Claude Code runs in, or Windows' "Use Unicode UTF-8" option) that encoding
+  starts with a BOM, which `dotnet user-secrets` reads as part of the JSON. The script now sets a BOM-less input
+  encoding for that one pipe and restores the console's afterwards. Not covered by a test: it needs a real console
+  with code page 65001, and the test runner starts PowerShell without one.
+- **To rotate an existing Splunk** (a `.env` copied before 2026-12-08, or any time):
+  1. Put new values into `.env` with the README's snippet ("Start it").
+  2. Splunk Web (http://127.0.0.1:8000) → log in with the **old** password → Administrator menu → Account settings →
+     the new password from `.env`. The running container still has the old one in its environment, and Splunk
+     keeps the password in its volume, so this has to happen before step 3.
+  3. `docker compose stop splunk`, then `docker compose --profile splunk up -d`: compose recreates the three
+     services with the new `.env`, and `splunk-init` replaces the token.
+  4. `./scripts/Set-SplunkDevSecrets.ps1`, then restart a running generator, monitor or API: each one reads the token
+     at start, and the old one now gets 403.
+  Deleting the Splunk volumes would also reset the password, along with every indexed event since M3.
+- **Simplification:** still one `admin` user, and its password in a plain git-ignored file on the developer's
+  machine. Production: people through SSO with roles, the HEC token in a vault read with a managed identity (M5),
+  and rotation on a schedule, not after a sweep.
+
 ### The app is config as code (deviation: mounted read-write, gate G2)
 - **What:** `docker/splunk/apps/txnwatch/` is the whole Splunk configuration: `app.conf`, `indexes.conf`,
   `props.conf`, `fields.conf`, `savedsearches.conf`, the dashboard, the navigation, and `metadata/default.meta`

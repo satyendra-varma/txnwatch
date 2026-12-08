@@ -16,6 +16,19 @@
 # `docker compose --profile splunk up -d` makes new ones.
 set -euo pipefail
 
+# The first one-shot, so also the gate for .env's two Splunk values: the image only warns about an empty
+# SPLUNK_PASSWORD and starts anyway, and .env.example leaves both empty. Checks shapes only; never prints a value.
+password="${SPLUNK_PASSWORD:-}"
+if [ "${#password}" -lt 8 ]; then
+  echo "ERROR: SPLUNK_PASSWORD in .env is empty or shorter than 8 characters: set your own (README, Start it)." >&2
+  exit 1
+fi
+unset password
+if ! [[ "${SPLUNK_HEC_TOKEN:-}" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
+  echo "ERROR: SPLUNK_HEC_TOKEN in .env is empty or not a GUID: make one with [guid]::NewGuid() (README, Start it)." >&2
+  exit 1
+fi
+
 CERT_DIR="${CERT_DIR:-/certs}"
 CA_KEY_DIR="${CA_KEY_DIR:-/ca-key}"
 DAYS="${CERT_DAYS:-365}"
