@@ -260,7 +260,7 @@ so the next successful one can be up to ~40 s away.) The report afterwards: 0 du
 
 ### Tests
 
-1,705 tests: 513 unit test methods, which the runner reports as 1,522 cases because theories run once per input
+1,715 tests: 523 unit test methods, which the runner reports as 1,532 cases because theories run once per input
 (mostly 25 random seeds per scenario), and 122 integration test methods (183 cases). Most integration tests start
 their own Kafka and PostgreSQL containers with Testcontainers, so Docker must be running; they take about 2¼ minutes
 and don't touch the compose stack. The API's integration tests sign their own test tokens, so they never need Entra.
@@ -272,6 +272,22 @@ Five report themselves skipped unless you ask for them: two need the compose Spl
 ```powershell
 dotnet test
 ```
+
+### Before you push
+
+Look for this machine's real secrets and IDs in what a push would publish: the working tree, untracked files that
+git doesn't ignore, staged changes, and the commits in `main..HEAD`.
+
+```powershell
+./scripts/Test-NoSecrets.ps1
+```
+
+It reads the values from your user-secrets, your `.env` and, if you're signed in, `az` (the tenant, the `txnwatch-*`
+users, the `TxnWatch*` apps), and prints where it found one: a label, a file and line, or a commit. It never prints a
+value. Exit code 0 means clean, 1 found, 2 it couldn't run. Without an `az` sign-in it checks the rest and says what
+it skipped. `-AllHistory` searches every commit on every ref instead of `main..HEAD`. What it checks, and why
+`POSTGRES_PASSWORD` isn't one of them:
+[BUILD_NOTES](BUILD_NOTES.md#test-nosecretsps1-this-machines-real-values-searched-for-before-a-push).
 
 ### Start over
 
@@ -771,13 +787,15 @@ src/TxnWatch.Monitor       Consumer group, processing, DLQ, outage handling, mig
 src/TxnWatch.Api           The alerts API (M4): Entra JwtBearer, policies, command/query handlers with a validation
                            decorator, Problem Details, health, the Development docs page (Scalar).
 tests/TxnWatch.UnitTests   Rules at their boundaries, scenarios through the real engine, contract, monitor logic,
-                           masking, the HEC format, TLS trust, tracing.
+                           masking, the HEC format, TLS trust, tracing, the API, and the scripts (run for real).
 tests/TxnWatch.IntegrationTests   Testcontainers: Kafka round trip, and the monitor end to end against Kafka +
                            PostgreSQL; the Splunk end-to-end tests (opt-in).
 docker-compose.yml, docker/kafka/create-topics.sh   Local Kafka, topic provisioning, Kafka UI, PostgreSQL.
 docker/splunk/             Splunk (profile "splunk"): the dev-CA script, the token provisioning script, Splunk's
                            defaults, and apps/txnwatch, the Splunk app as code (index, props, searches, dashboard).
 scripts/Set-SplunkDevSecrets.ps1   Copies the HEC token from .env into the apps' user-secrets.
+scripts/Test-NoSecrets.ps1   Before a push: this machine's real secrets and IDs, searched for in the repo; prints
+                           where, never what.
 scripts/entra/txnwatch-entra.json   The Entra setup's names and values: what the guide quotes, the script reads and
                            the API's constants must equal (a test checks).
 scripts/Setup-Entra.ps1    Creates or checks (-Check) the Entra setup with the Azure CLI; -WriteUserSecrets.

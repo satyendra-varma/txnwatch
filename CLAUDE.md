@@ -62,6 +62,8 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Tokens never go into chat, logs, commits or test output. Decode them locally with `scripts/Show-TokenClaims.ps1`, never on a website for me.
 
+\- When checking for a value (a secret, a token, an ID), print only file names, line numbers or key names: never the value, part of it, or the matching line. Compare values in memory or by hash.
+
 \- The API runs on https://localhost:7243 (launchSettings.json and the Entra manifest's redirect URI: change both together). A running API locks src/TxnWatch.Api/bin, and the test projects reference it: build with `--artifacts-path .artifacts/<name>` while it runs, and never stop my API process.
 
 
@@ -82,6 +84,8 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Decode a token from the clipboard, locally, without printing it: `.\scripts\Show-TokenClaims.ps1 -ClearClipboard`.
 
+\- Before a push: `.\scripts\Test-NoSecrets.ps1` (exit 0 clean, 1 found, 2 can't run; `-AllHistory` for every ref). It reads the real values from user-secrets, .env and az and prints labels and places only. New values to check (M5's Azure IDs) go in its `$Values` list, one line each.
+
 \- New migration (model and migrations in Persistence; the Monitor applies them, the API never): `dotnet ef migrations add <Name> --project src/TxnWatch.Persistence --startup-project src/TxnWatch.Monitor`.
 
 \- Optional real-token test (API running, built before it started): `$env:TXNWATCH_ENTRA_READER_TOKEN = Get-Clipboard`, the same for `TXNWATCH_ENTRA_REVIEWER_TOKEN`, then `tests/TxnWatch.IntegrationTests/bin/Debug/net10.0/TxnWatch.IntegrationTests.exe -class TxnWatch.IntegrationTests.Api.RealEntraTokenTests`, then remove both variables. Without them it reports itself skipped.
@@ -92,7 +96,7 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \- Kafka UI's REST API for scripted checks (cluster name `txnwatch-local`): `http://127.0.0.1:8081/api/clusters/txnwatch-local/consumer-groups/aml-monitor` (state, lag); DLQ records with headers: `http://127.0.0.1:8081/api/clusters/txnwatch-local/topics/transactions.dlq/messages/v2?mode=EARLIEST&limit=50`.
 
-\- Splunk: `docker compose --profile splunk up -d` (a first start on new volumes takes up to 15 min; `docker compose --profile splunk ps -a` until `splunk` is healthy and `splunk-init` Exited (0)). The HEC token into user-secrets, once per machine: `./scripts/Set-SplunkDevSecrets.ps1`.
+\- Splunk: `docker compose --profile splunk up -d` (a first start on new volumes takes up to 15 min; `docker compose --profile splunk ps -a` until `splunk` is healthy and `splunk-init` Exited (0)). The HEC token into user-secrets, once per machine and after a new token: `./scripts/Set-SplunkDevSecrets.ps1`.
 
 \- Splunk end-to-end tests (compose Splunk running): `$env:TXNWATCH_SPLUNK_E2E = '1'; dotnet test --project tests/TxnWatch.IntegrationTests; Remove-Item Env:TXNWATCH_SPLUNK_E2E`. Without the variable they report themselves skipped.
 
@@ -102,9 +106,11 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 
 
-\## Status (2026-12-07)
+\## Status (2026-12-08)
 
-\- M1, M2 and M3 are merged to main. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is done on branch `m4-entra`: commits 0–8, not pushed, not merged. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,705 tests (635 methods); 5 skip without Splunk or real tokens. Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
+\- M1, M2 and M3 are merged to main. M4 complete and verified live; M5 next. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is on branch `m4-entra`: commits 0–8, then the Splunk rotation and `Test-NoSecrets.ps1` with the live checks. Not pushed, not merged. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,715 tests (645 methods); 5 skip without Splunk or real tokens. Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
+
+\- Splunk's admin password and HEC token were rotated on 2026-12-08 (the old ones were public in `.env.example` since M3): the new values are only in your `.env` and user-secrets. An app started before the rotation still sends the old token and gets 403 until it restarts. `.env.example` now leaves both empty (README, "Start it").
 
 \- Entra (your directory): app registrations `TxnWatch API` and `TxnWatch API Docs`, users `txnwatch-reader` (Alerts.Reader) and `txnwatch-reviewer` (Alerts.Reviewer); `Setup-Entra.ps1 -Check` exit 0 (25 OK) on 2026-12-07. "Assignment required" is on the API's enterprise app only (G4: it refuses unassigned non-admins at sign-in; Global Administrators are exempt and get 403 from the API).
 

@@ -7,7 +7,7 @@ M2 (2026-12-04): TxnWatch.Monitor (group aml-monitor) → PostgreSQL 18. 4 pure 
 
 M3 (2026-12-06): Serilog → Splunk 10.6.2 via HEC (HTTPS, private dev CA, hostname checked; token limited to index txnwatch, created by splunk-init). Splunk configured as code (index 14 d / 1 GB, saved searches, Dashboard Studio dashboard, DLQ alert). One W3C TraceId per transaction: generator Activity → traceparent header → monitor child Activity → every log line, alerts.trace_id and DLQ records. Account ids masked centrally (****1234). Measured: 2-min Splunk outage lost 0 of 1,591 events; 3-min outage with a 1-min retry limit lost 38% of the monitor's logs; a hung HEC is bounded by RequestTimeout (10 s). Root-caused a 25–52 s consumer stall to Splunk's dirty-start index repair saturating the shared disk; fixed with stop_grace_period 2 min. Free licence checked: HEC works; alerts and remote REST login don't. 361 test methods / 1,206 cases. Simplifications: single Splunk, no HEC ack, in-memory buffer only, unencrypted dev CA key, Web UI over HTTP on loopback; one DB-outage test failed once under disk load (cause not established).
 
-M4 (2026-12-07): TxnWatch.Api (Minimal APIs) behind Microsoft Entra ID: `GET /alerts` (filters, paging), `GET /alerts/{id}` (transaction, review, TraceId, a Splunk link to its journey), `POST /alerts/{id}/close` (FalsePositive or Escalated with a reason; exactly one close wins, by a conditional UPDATE; the rest get 409). Plain JwtBearer with explicit validation (RS256, v2 issuer, aud = the API's client id, 2-min skew), delegated scope `Alerts.Access` plus app roles Alerts.Reader / Alerts.Reviewer, fallback policy = signed in + scope. Commands and queries behind a FluentValidation decorator, no MediatR (licence, gate G8); Problem Details with a traceId on every error; who closed an alert comes from the token's oid and name, never the body. The EF model moved to TxnWatch.Persistence; migration AddAlertReview, applied by the Monitor (the API never migrates). Entra set up from one manifest, by a portal guide or by Setup-Entra.ps1 with a read-only -Check (25 OK on the user's directory); tokens decoded locally by Show-TokenClaims.ps1. Seen on the real directory: reader 200; an unassigned admin gets a token without roles and a 403; an unassigned reader is refused at sign-in (AADSTS50105). Found while testing: 400s logged as 500 (fixed: request logging outermost), a trace-id regex ending in $. 635 test methods / 1,705 cases. Simplifications: offset paging, the Monitor's database user, one review per alert (no history), delegated users only (no app-only callers, groups or Conditional Access), dev certificate on loopback.
+M4 (2026-12-07): TxnWatch.Api (Minimal APIs) behind Microsoft Entra ID: `GET /alerts` (filters, paging), `GET /alerts/{id}` (transaction, review, TraceId, a Splunk link to its journey), `POST /alerts/{id}/close` (FalsePositive or Escalated with a reason; exactly one close wins, by a conditional UPDATE; the rest get 409). Plain JwtBearer with explicit validation (RS256, v2 issuer, aud = the API's client id, 2-min skew), delegated scope `Alerts.Access` plus app roles Alerts.Reader / Alerts.Reviewer, fallback policy = signed in + scope. Commands and queries behind a FluentValidation decorator, no MediatR (licence, gate G8); Problem Details with a traceId on every error; who closed an alert comes from the token's oid and name, never the body. The EF model moved to TxnWatch.Persistence; migration AddAlertReview, applied by the Monitor (the API never migrates). Entra set up from one manifest, by a portal guide or by Setup-Entra.ps1 with a read-only -Check (25 OK on the user's directory); tokens decoded locally by Show-TokenClaims.ps1. Seen on the real directory: reader 200; an unassigned admin gets a token without roles and a 403; an unassigned reader is refused at sign-in (AADSTS50105). Found while testing: 400s logged as 500 (fixed: request logging outermost), a trace-id regex ending in $. Before the push (2026-12-08): a sweep for this machine's real values found M3's Splunk HEC token in .env.example; both Splunk values rotated, empty placeholders, and the sweep kept as scripts/Test-NoSecrets.ps1. 645 test methods / 1,715 cases. Simplifications: offset paging, the Monitor's database user, one review per alert (no history), delegated users only (no app-only callers, groups or Conditional Access), dev certificate on loopback.
 
 - [Kafka for a RabbitMQ user](#kafka-for-a-rabbitmq-user)
 - [Consuming, for a RabbitMQ/MassTransit user](#consuming-for-a-rabbitmqmasstransit-user)
@@ -1272,7 +1272,7 @@ Seq is the log server most .NET teams meet first. Splunk does the same job at ba
 
 #### Follow-up 2026-12-08: both values rotated after the M4 pre-push sweep
 - **Found:** the pre-push sweep before M4 (real identifiers in tracked files and in the branch's commits, values
-  read from user-secrets and `az`, never printed) found the HEC token in `.env.example`. It had been there since M3
+  read from user-secrets and `az`, never printed; now [`scripts/Test-NoSecrets.ps1`](#test-nosecretsps1-this-machines-real-values-searched-for-before-a-push)) found the HEC token in `.env.example`. It had been there since M3
   commit `1b28e8d` (2026-12-05), with the admin password beside it, as "development values". Both were on the
   public `main` since M3, and every `.env` copied from `.env.example` held them, this machine's too.
 - **What it exposed:** a Splunk bound to 127.0.0.1 with generated data. Small, but a published credential is dead
@@ -1313,6 +1313,8 @@ Seq is the log server most .NET teams meet first. Splunk does the same job at ba
     for everyone who doesn't use Splunk.
   - `POSTGRES_PASSWORD` keeps its published development value: PostgreSQL holds generated data, on 127.0.0.1, and
     `appsettings.Development.json` uses the same value (M2). Production has no password at all (managed identity, M5).
+    The rule: a value is a published development default or a secret, never both
+    ([entry](#postgres_password-stays-a-published-default-the-rule-behind-it)).
 - **`Set-SplunkDevSecrets.ps1` failed on Windows PowerShell 5.1 with a UTF-8 console** ("Could not parse the JSON
   file"). 5.1 writes a native command's stdin with `[Console]::InputEncoding`, not `$OutputEncoding`, and when the
   console's code page is 65001 (the shell Claude Code runs in, or Windows' "Use Unicode UTF-8" option) that encoding
@@ -2220,16 +2222,82 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
   Npgsql model is unchanged (the no-pending-changes test).
 - The handler unit tests already run on SQLite in memory, so every query the API makes is proven to translate there.
 
+## Keeping secrets out of the repo
+
+### Test-NoSecrets.ps1: this machine's real values, searched for before a push
+- **What:** `scripts/Test-NoSecrets.ps1` reads the real values into memory and searches the repo for each one:
+  - user-secrets: the four listed keys, plus any other key in the store, marked "not listed";
+  - `.env`: `SPLUNK_PASSWORD` and `SPLUNK_HEC_TOKEN`;
+  - `az`, if you're signed in (read-only): the tenant, the subscription and the signed-in account (`az account show`),
+    the signed-in user's object ID (`/me`), the `txnwatch-*` users' object IDs and their domain, the `TxnWatch*`
+    apps' client and object IDs, and their enterprise apps' object IDs (Microsoft Graph through `az rest`).
+
+  A GUID is also searched without dashes and by its first 8 hex digits. It looks in tracked files as they are in the
+  working tree, untracked files git doesn't ignore, staged changes, and every commit in `main..HEAD` (message and
+  patch), or on every ref with `-AllHistory`. Exit code 0 clean, 1 found, 2 can't run. A source it can't read (no
+  `az` sign-in, no `.env`) is a SKIPPED line and doesn't change the exit code.
+- **The values to check are one list** (`$Values` at the top of the script): one line per user-secrets key, `.env`
+  key or `az` lookup. M5's Azure IDs are one line each; an `az` lookup can be `account`, a Graph path, or an Azure
+  Resource Manager URL.
+- **It prints where, never what:** labels (a key name, or what `az` says the value is, such as "object ID of user
+  txnwatch-reader"), file names, line numbers and commit hashes. Never a value, part of one, or a matching line.
+  The same goes for checks run by hand (a standing rule in CLAUDE.md): two greps in the first sweep printed the old
+  Splunk values into the session. They were already public and are rotated now, but that's how a live one would leak.
+- **Why its own script, not a scanner such as gitleaks or TruffleHog:** those look for things shaped like secrets
+  (key formats, entropy). A tenant ID or an object ID is a plain GUID, like the hundreds of fake ones in the tests,
+  and no pattern tells them apart; only the real value can. This script knows the real values and nothing else. A
+  pattern scanner in CI would complement it (M7), not replace it.
+- **Why not a pre-push hook:** hooks aren't versioned with the repo, and this check needs your user-secrets and
+  your `az` sign-in, which CI doesn't have. You run it before you push (README); CI runs its tests.
+- **Details that matter:**
+  - `az` is `az.cmd` on Windows, and cmd.exe reinterprets `( ) & | < > ^` and quotes. Graph filters such as
+    `startswith(userPrincipalName,'txnwatch-')` go percent-encoded. Windows PowerShell's `EscapeDataString` leaves
+    `( ) '` alone, so the script encodes them itself, and refuses an argument that still has one, as `Setup-Entra.ps1`
+    does. A paged answer (`@odata.nextLink`, whose URL needs `&`) is reported as SKIPPED rather than looking complete.
+  - git runs through `Process` with UTF-8 output, so the console's code page can't garble what it reads.
+  - A file with a NUL byte in its first 8,000 bytes is skipped as binary, and the count is printed.
+
+### POSTGRES_PASSWORD stays a published default: the rule behind it
+- **The rule:** a value is either a **published development default**, documented as one and used for nothing real,
+  or a **secret** that never appears in the repo. Never both.
+- **`POSTGRES_PASSWORD` is the first kind:** it's in `.env.example` and `appsettings.Development.json` on purpose
+  (M2), for a PostgreSQL on 127.0.0.1 that holds generated data, and production has no password at all (managed
+  identity, M5). So `Test-NoSecrets.ps1` leaves it out, and its header says why: searching for it would only find the
+  places that document it.
+- **The Splunk values were both at once:** published in `.env.example` as "development values", and at the same time
+  the live token and admin password of the running Splunk, copied into every `.env`. Mixing the two is what made the
+  HEC token a problem ([follow-up](#follow-up-2026-12-08-both-values-rotated-after-the-m4-pre-push-sweep)). Now they
+  are secrets: empty in `.env.example`, made per machine.
+- **Simplification:** the dev default is still a password that works on any machine that copied it. That's fine for
+  generated data on loopback and nowhere else.
+
+### Verified and tested
+- **Verified on 2026-12-08** (after the rotation): `-AllHistory`, 53 commits on every ref (local branches,
+  `origin/main`, `origin/m3-splunk`), 15 values with `az` signed in: clean. The old Splunk values, searched the same
+  way: added only in `1b28e8d` (`.env.example`). `2f8d7b5`, the rotation, shows them again as the lines its diff
+  removes; that is the same old blob, not a new copy.
+- **Tests:** `TestNoSecretsScriptTests` (8 per PowerShell host) run the real script against a throwaway git
+  repository with fake values in each place a leak hides: a file, an older commit, a commit message, an untracked
+  file, staged changes, a commit outside the branch, and an ignored file (which must not count). Fake user-secrets
+  come through `APPDATA`, with a fake `.env` and the fake `az` that `SetupEntraScriptTests` uses (now
+  `tests/TxnWatch.UnitTests/Scripts/FakeAz.ps1`, shared). No value, no value without dashes and no first 8 hex digits
+  appear in any output. `ScriptSyntaxTests` parses every `.ps1` under `scripts/` in each host, so a syntax error such
+  as `"... $EnvFile: ..."` (a drive-qualified variable) fails the suite instead of reaching the script's first user;
+  its second test feeds it exactly that line.
+- **Simplification:** it's run by hand, and it finds only the values it knows: a secret pasted in from somewhere
+  else (another service's key) isn't one of them.
+
 ---
 
 ## Tests and CI
 
-- **Size, counted honestly:** **635 test methods** (513 unit, 122 integration). Some are xUnit theories that run once
-  per input, so they expand to **1,705 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
+- **Size, counted honestly:** **645 test methods** (523 unit, 122 integration). Some are xUnit theories that run once
+  per input, so they expand to **1,715 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
   through the scenario builder; the case count mostly measures seeds, not separate behaviours. M2 ended at 247
   methods / 1,000 cases; M3 added 114 methods / 206 cases, most of them under `Observability/` (agent B, and
-  commit 9's fixes and agent C's review). M4 added 274 methods / 499 cases: the API (114 unit methods, 113
-  integration, mostly sub-agent B), the Entra manifest and scripts (33), the model's move to `TxnWatch.Persistence`
+  commit 9's fixes and agent C's review). M4 added 284 methods / 509 cases: the API (114 unit methods, 113
+  integration, mostly sub-agent B), the Entra manifest and scripts (33), the secrets sweep and a parse check for
+  every script (10), the model's move to `TxnWatch.Persistence`
   with its review columns, and token and email masking.
 
   | Test class | Methods | Cases | What it covers |
@@ -2293,6 +2361,9 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
   | `EntraGuideAndScriptDriftTests` | 7 | 65 | every manifest value appears verbatim in the portal guide, with the full redirect URI; the script reads the manifest and hard-codes no name from it (comments don't count); the manifest's shape; no ids or secrets in it |
   | `SetupEntraScriptTests` | 13 | 13 | the real script against a fake `az` that replays recorded Graph JSON (fake GUIDs): a correct setup checks clean and writes nothing, with or without `-Force`; an empty tenant is all MISSING; drift is reported and `-Check` writes nothing; one-item, many-item and empty lists read correctly (the 5.1 bug); `-Force` fixes what it read with well-formed bodies, never acts on an answer it couldn't read, and stops writing after the first; not signed in → preflight, exit 2; the client ids are printed |
   | `ShowTokenClaimsScriptTests` | 6 | 6 | the real script on test tokens: a reader's claims and the API's checks; the token is never printed; `Bearer …` and a whole token response are read; the audience is compared with the user secret and nothing else is read from it; a token the API refuses is explained; anything else is refused without being shown |
+  | **Scripts (M4, before the push)** | | | |
+  | `TestNoSecretsScriptTests` | 8 | 8 | the real `Test-NoSecrets.ps1` on a throwaway repository with fake values: found by label and place in a file, an older commit, a commit message (the reader's object ID from the fake `az`), an untracked file, staged changes, and by a GUID's first 8 hex digits; a commit outside the branch only with `-AllHistory`; an ignored file never; `POSTGRES_PASSWORD` not searched; an unlisted user-secret searched by its key name; no `az` sign-in → its values SKIPPED, exit 0; not a repository or a bad range → exit 2; no value, or part of one, in any output |
+  | `ScriptSyntaxTests` | 2 | 2 | every `.ps1` under `scripts/` parses without errors; the check catches a drive-qualified variable in a string (`"$EnvFile: …"`) |
   | **API (M4)** | | | |
   | `AuthorizationPolicyTests` | 5 | 23 | every policy requires the scope; a matrix of scope × roles: each user gets exactly what they grant; no identity, or one without an authentication type, gets nothing; the fallback policy is set |
   | `EntraOptionsTests` | 11 | 27 | ids must be real GUIDs (a placeholder fails with the setup hint, not echoed); the docs client id is required in Development only; the instance is an absolute https URL; the derived issuer and metadata URLs; every problem reported at once |
@@ -2326,7 +2397,7 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
   | `HostSetupTests` | 6 | 6 | the API's own content root and appsettings, not the Monitor's; no appsettings.Development.json in Testing; the Splunk sink off in every test host, whatever this machine's secrets hold; the API never applies migrations |
   | `ApiLoggingTests` | 10 | 10 | after a close, a 409, a 403 and a rejected token, no log event holds a token, its payload, a name, an email or the close reason; the request line carries the oid (not the name) and the TraceId, no query string or headers, and no oid when anonymous; `AlertClosed` carries the alert's TraceId and the reason's length; rejected tokens by failure type; a 400 is logged as a 400 at Information, without the exception or the input |
   | `RealEntraTokenTests` | 3 | 3 | optional, against your running API with real tokens (skipped without them): 401 without a token; the reader lists but can't close (403); the reviewer lists and passes authorization on a close of a random id (404), changing nothing |
-  | **Total** | **635** | **1,705** | 5 of them skipped without their flag or tokens, as in CI |
+  | **Total** | **645** | **1,715** | 5 of them skipped without their flag or tokens, as in CI |
 
 - **Unit test design (xUnit v3, plain `Assert`):**
   - Rule tests assert **literal** thresholds, deliberately not `AmlThresholds`. If someone edits a constant, the
@@ -2361,8 +2432,9 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
     is the real validator saying no. Real Entra can't be signed into from a test (the test users have MFA).
   - **The real-token test** (`RealEntraTokenTests`, 3 tests) runs against the API you started, with the reader's and
     the reviewer's real tokens from environment variables. Without them it reports itself skipped, as in CI.
-- **Script tests (M4):** `SetupEntraScriptTests` and `ShowTokenClaimsScriptTests` run the real PowerShell scripts
-  (`Setup-Entra.ps1` against a fake `az` that replays recorded JSON with fake GUIDs), on Windows PowerShell 5.1 here
+- **Script tests (M4):** `SetupEntraScriptTests`, `ShowTokenClaimsScriptTests`, `TestNoSecretsScriptTests` and
+  `ScriptSyntaxTests` run the real PowerShell scripts (`Setup-Entra.ps1` and `Test-NoSecrets.ps1` against a fake `az`
+  that replays recorded JSON with fake GUIDs), on Windows PowerShell 5.1 here
   (pwsh isn't installed) and on pwsh in CI (ubuntu has only pwsh).
 - **The Splunk end-to-end tests use the running compose Splunk (a deliberate deviation from the brief, which asked
   for a test container):** a second Splunk would need another ~2 GB of RAM on a 16 GB laptop that already runs
@@ -2444,8 +2516,8 @@ Windows 11, Docker Desktop 29.5.3, SDK 10.0.404.
 | `dotnet test` | end of M3 (commit 9), 1,206 cases: with `TXNWATCH_SPLUNK_E2E=1` and the compose Splunk, 1,206 passed; without it, 1,204 passed and the 2 Splunk tests skipped. An earlier full run failed once: `DatabaseOutageTests.PostgresPaused…` timed out after 90 s waiting for the monitor to report its pause (its database retries had started, then nothing for 90 s), while Splunk was starting and 1.6 GB of build output was being deleted on the same disk. The class passed alone right after (2 of 2), and so did both full runs above. Cause not established |
 
 
-**Milestone 4**, on 2026-12-07. The Entra rows are the user's (gate G2), against their real directory; the rest are
-mine:
+**Milestone 4**, on 2026-12-07 and 2026-12-08. The Entra rows and the reviewer's checks are the user's (gate G2),
+against their real directory and their running API; the rest are mine:
 
 | Check | Result |
 |---|---|
@@ -2458,8 +2530,12 @@ mine:
 | Migration `AddAlertReview` | `\d alerts`: the six review columns, `ck_alerts_review_fields`, `ix_alerts_status_created_at`; the API logs `Database schema ready: 3 migrations applied, latest 20261207172339_AddAlertReview` |
 | The final build, anonymous (port 7244, Development, beside the user's own API on 7243) | `/health/live` and `/health/ready` → 200 `Healthy`, not request-logged; `GET /alerts`, `GET /alerts/{id}`, an unknown path and a `POST …/close` with a bad body → 401 problem+json with `WWW-Authenticate: Bearer` and a `traceId`; `/favicon.ico` → 204; the docs page and the OpenAPI document → 200; request lines at Information |
 | Final check (sub-agent C, fresh, changed nothing) | its own build and test run: the same 1,705 / 1,700 / 5 skipped, 0 warnings; its API on port 7245 answered as above; `-Check` without a login → exit 2; no `Migrate` in the API; no token, email or test name in its logs; the user-secrets' Entra ids in no tracked file or commit; every per-class count matches the source; no broken anchors. No must-fix gaps. Fixed in commit 8: the guide's check step ran `dotnet user-secrets list`, which also prints M3's HEC token (now filtered to `Entra:`); the README said only the probes answer without a token (in Development the docs page does too); the user-facing guide and script referred to "the plan"; a broken code span here |
-| **Not checked on this machine** | a reviewer's close with a real token (200, then 409) and `RealEntraTokenTests`: both need the user's tokens; the API's events in Splunk (Splunk wasn't running: plan verification 5 skipped) |
-| `dotnet test` | 1,705 cases: 1,700 passed, 5 skipped (the 2 Splunk e2e tests and the 3 real-token tests), 0 warnings; unit 1,522 in about 16 s, integration 183 in about 2¼ minutes |
+| A reviewer's close with a real token (user, 2026-12-08) | `txnwatch-reviewer` closed an open alert: 200, and the alert's row has its review filled in |
+| A second close of the same alert (user, 2026-12-08) | 409 problem+json naming the first close's `closedBy`, `closedAt` and `outcome`. A cosmetic difference, left as is: the `detail` text shows `closedAt` with 7 fraction digits (.NET's round-trip "O" format) and the `closedAt` field with 6 (PostgreSQL stores microseconds). Same instant |
+| The reviewer's token, decoded locally (user, 2026-12-08) | `Show-TokenClaims.ps1`: `roles` = `[Alerts.Reviewer]` |
+| Pre-push sweep (2026-12-08) | the HEC token from M3 found in `.env.example` (public since `1b28e8d`): both Splunk values rotated, 11 of 11 checks ([follow-up](#follow-up-2026-12-08-both-values-rotated-after-the-m4-pre-push-sweep)); then `Test-NoSecrets.ps1`, `main..m4-entra` and `-AllHistory`: clean ([entry](#verified-and-tested)) |
+| **Not checked on this machine** | `RealEntraTokenTests` (needs the user's tokens in environment variables); the API's events in Splunk (Splunk wasn't running during the M4 checks: plan verification 5 skipped) |
+| `dotnet test` | 1,705 cases at commit 8: 1,700 passed, 5 skipped (the 2 Splunk e2e tests and the 3 real-token tests), 0 warnings; unit 1,522 in about 16 s, integration 183 in about 2¼ minutes. At the end (2026-12-08, with the script tests): 1,715 cases, 1,710 passed, the same 5 skipped, 0 warnings; unit 1,532 in about 21 s, integration 183 in about 2¾ minutes |
 
 ---
 
@@ -2481,4 +2557,4 @@ Plans, in order. None of this exists in the repo today.
   role for the API; containerising the API. "Assignment required" on the docs app was weighed and left off
   ([entry](#assignment-required)).
 - **M5:** Azure Container Apps, with managed-identity database access (no password). **M6:** kind. **M7:** CodeQL,
-  Dependabot.
+  Dependabot, and a pattern-based secret scanner in CI beside `Test-NoSecrets.ps1`.
