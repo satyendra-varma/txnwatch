@@ -21,6 +21,10 @@ Safety rules:
   - Only touches objects whose display name starts with 'TxnWatch' and users whose name starts with 'txnwatch-'.
   - Changing a scope or role that already exists, and removing anything extra, happen only with -Force.
     Without it they are reported as DIFFERS / EXTRA.
+  - Every property is checked as it is read (present, and the right shape: a GUID where an id belongs, text
+    where a name belongs, a list where a list belongs). If Graph's answer can't be read, that step reports FAIL
+    and the rest of the run is read-only, -Force or not: nothing is created, changed or removed on the strength
+    of an answer the script didn't understand.
 
 Each check prints one line: OK, CREATED, UPDATED, MISSING, DIFFERS, EXTRA or FAIL.
 EXTRA is a warning, except security findings (a secret or certificate on the docs app, implicit grant on,
@@ -29,7 +33,8 @@ assignment required off), which are FAIL.
 Exit codes: 0 everything matches, 1 drift (MISSING, DIFFERS or FAIL), 2 preflight failed
 (az missing, not signed in, wrong tenant).
 
-Runs on Windows PowerShell 5.1 and PowerShell 7.
+Runs on Windows PowerShell 5.1 and PowerShell 7. tests/TxnWatch.UnitTests/Entra/SetupEntraScriptTests.cs runs it
+against recorded Graph answers (fake IDs) under every PowerShell it finds.
 
 .PARAMETER Check
 Read-only. Every write helper throws if this is set. Reports one line per check, then the tenant ID and the
@@ -55,7 +60,7 @@ Allowed together with -Check: it writes only your local user-secrets, not Entra.
 
 .PARAMETER Force
 Allow changes to scopes or roles that already exist (disable, save, change) and removal of anything extra
-(redirect URIs, scopes, roles, permissions, grants, role assignments).
+(redirect URIs, scopes, roles, permissions, grants, role assignments). Never acts on an answer it couldn't read.
 
 .EXAMPLE
 .\scripts\Setup-Entra.ps1 -Check
@@ -91,37 +96,11 @@ $ErrorActionPreference = 'Stop'
 $script:GraphAppId = '00000003-0000-0000-c000-000000000000'   # Microsoft Graph, the same in every tenant
 $script:Cmdlet = $PSCmdlet
 $script:UpnOverride = @($ReaderUpn, $ReviewerUpn)
-$script:ReadOnly = ($Check.IsPresent -or $WhatIfPreference)
+$script:ReadOnly = ($Check.IsPresent -or [bool]$WhatIfPreference)
+$script:ReadFailed = $false
 $script:Results = New-Object System.Collections.ArrayList
 
 # ---------------------------------------------------------------------------------------------- small helpers
-
-function Get-Prop {
-    # Property read that returns $null instead of throwing under strict mode (Graph omits null properties).
-    param($Obj, [string]$Name)
-    if ($null -eq $Obj) { return $null }
-    $p = $Obj.PSObject.Properties[$Name]
-    if ($null -eq $p) { return $null }
-    return $p.Value
-}
-
-function ConvertTo-Array {
-    param($Value)
-    if ($null -eq $Value) { return , @() }
-    return , @($Value)
-}
-
-function Test-SameText {
-    param($A, $B)
-    return ([string]$A -ceq [string]$B)
-}
-
-function Test-SameList {
-    param($A, $B)
-    $x = (@(ConvertTo-Array $A) | ForEach-Object { [string]$_ } | Sort-Object) -join ','
-    $y = (@(ConvertTo-Array $B) | ForEach-Object { [string]$_ } | Sort-Object) -join ','
-    return ($x -ceq $y)
-}
 
 function Add-Result {
     param(
@@ -155,8 +134,160 @@ function Stop-Preflight {
 function Assert-Writable {
     param([string]$What)
     if ($script:ReadOnly) {
-        throw ('Read-only run (-Check or -WhatIf): refusing to write: ' + $What)
+        throw ('Read-only run (-Check, -WhatIf, or an answer that could not be read): refusing to write: ' + $What)
     }
+}
+
+function Test-CanChange {
+    # True when the run may change something it found different or extra: -Force, and nothing made it read-only.
+    return ($Force.IsPresent -and -not $script:ReadOnly)
+}
+
+function Test-SameText {
+    param($A, $B)
+    return ([string]$A -ceq [string]$B)
+}
+
+function Test-SameList {
+    # Same items in any order. Lists are passed as arrays, never as $null.
+    param([object[]]$A, [object[]]$B)
+    if ($null -eq $A) { $A = @() }
+    if ($null -eq $B) { $B = @() }
+    $x = (@($A | ForEach-Object { [string]$_ }) | Sort-Object -CaseSensitive) -join "`n"
+    $y = (@($B | ForEach-Object { [string]$_ }) | Sort-Object -CaseSensitive) -join "`n"
+    return ($x -ceq $y)
+}
+
+# ---------------------------------------------------------------------------------------------- reading Graph's answers
+#
+# Windows PowerShell 5.1 unrolls a function's array output: an empty array arrives as $null and a one-item array as
+# that item. The first version of this script answered with "return , @(...)" and also wrapped its calls in
+# "@(...)", which nests the list instead. Its first -Check against a real tenant (2026-12-07) showed the damage: an
+# empty list counted 1 (three "redirect URIs", two "credentials"), a one-item list didn't -contain its item (the
+# identifier URI "missing"), and each "item" was the whole list, with no 'value' ("scope ''", and Graph's openid
+# "not found"). Rules since then:
+#   - A function that yields a list emits its items one by one, and every caller wraps the call in @(...).
+#   - No function returns ", $array".
+#   - Every property is read through Read-*: present, and the right shape. Anything else throws
+#     InvalidDataException; Invoke-Step reports FAIL and the rest of the run is read-only, -Force or not.
+
+function Stop-Unreadable {
+    param([string]$Message)
+    throw (New-Object System.IO.InvalidDataException $Message)
+}
+
+function Test-Unreadable {
+    # True when the error, or an error it wraps, is a failed read.
+    param([System.Exception]$Exception)
+    $e = $Exception
+    while ($null -ne $e) {
+        if ($e -is [System.IO.InvalidDataException]) { return $true }
+        if (($null -eq $e.InnerException) -and ($e -is [System.Management.Automation.IContainsErrorRecord]) -and
+            ($null -ne $e.ErrorRecord) -and ($e.ErrorRecord.Exception -ne $e)) {
+            $e = $e.ErrorRecord.Exception
+        }
+        else {
+            $e = $e.InnerException
+        }
+    }
+    return $false
+}
+
+function Get-Prop {
+    # A scalar property, or $null when it is absent. Never for a list (it would be unrolled): use Read-Items.
+    param($Obj, [string]$Name)
+    if ($null -eq $Obj) { return $null }
+    $p = $Obj.PSObject.Properties[$Name]
+    if ($null -eq $p) { return $null }
+    return $p.Value
+}
+
+function Get-Field {
+    # The property itself, not its value, so a list can't be unrolled on the way out. Absent → unreadable.
+    param($Obj, [string]$Name, [string]$What)
+    if ($null -eq $Obj) { Stop-Unreadable ("{0}: there is no object to read '{1}' from" -f $What, $Name) }
+    $p = $Obj.PSObject.Properties[$Name]
+    if ($null -eq $p) { Stop-Unreadable ("{0}: '{1}' is missing from Graph's answer" -f $What, $Name) }
+    return $p
+}
+
+function Read-Text {
+    # Text. Empty only with -AllowEmpty; $null only with -AllowNull; absent (→ $null) only with -Optional.
+    param($Obj, [string]$Name, [string]$What, [switch]$AllowEmpty, [switch]$AllowNull, [switch]$Optional)
+    if ($Optional -and ($null -ne $Obj) -and ($null -eq $Obj.PSObject.Properties[$Name])) { return $null }
+    $v = (Get-Field $Obj $Name $What).Value
+    if ($null -eq $v) {
+        if ($AllowNull) { return $null }
+        Stop-Unreadable ("{0}: '{1}' is null" -f $What, $Name)
+    }
+    if ($v -isnot [string]) { Stop-Unreadable ("{0}: '{1}' is not text" -f $What, $Name) }
+    if (($v.Length -eq 0) -and -not $AllowEmpty) { Stop-Unreadable ("{0}: '{1}' is empty" -f $What, $Name) }
+    return $v
+}
+
+function Read-Id {
+    # A GUID, as text.
+    param($Obj, [string]$Name, [string]$What)
+    $v = Read-Text $Obj $Name $What
+    $g = [guid]::Empty
+    if (-not [guid]::TryParse($v, [ref]$g)) { Stop-Unreadable ("{0}: '{1}' is not a GUID" -f $What, $Name) }
+    return $v
+}
+
+function Read-Flag {
+    param($Obj, [string]$Name, [string]$What)
+    $v = (Get-Field $Obj $Name $What).Value
+    if ($v -isnot [bool]) { Stop-Unreadable ("{0}: '{1}' is not true or false" -f $What, $Name) }
+    return $v
+}
+
+function Read-Object {
+    # A nested object such as web, spa or api.
+    param($Obj, [string]$Name, [string]$What)
+    $v = (Get-Field $Obj $Name $What).Value
+    if (($null -eq $v) -or ($v -is [string]) -or ($v -is [System.ValueType]) -or ($v -is [System.Collections.IEnumerable])) {
+        Stop-Unreadable ("{0}: '{1}' is not an object" -f $What, $Name)
+    }
+    return $v
+}
+
+function Read-Items {
+    # A list's items, emitted one by one: call it as @(Read-Items ...). An empty list emits nothing.
+    param($Obj, [string]$Name, [string]$What)
+    $v = (Get-Field $Obj $Name $What).Value
+    if (($null -eq $v) -or ($v -is [string]) -or ($v -isnot [System.Collections.IList])) {
+        Stop-Unreadable ("{0}: '{1}' is not a list" -f $What, $Name)
+    }
+    foreach ($item in $v) { $item }
+}
+
+function Read-TextItems {
+    # A list of non-empty texts, emitted one by one.
+    param($Obj, [string]$Name, [string]$What)
+    foreach ($item in @(Read-Items $Obj $Name $What)) {
+        if (($item -isnot [string]) -or ($item.Length -eq 0)) {
+            Stop-Unreadable ("{0}: '{1}' holds an item that is not text" -f $What, $Name)
+        }
+        $item
+    }
+}
+
+function Read-Page {
+    # A Graph collection answer ({ "value": [ ... ] }), its items emitted one by one. A paged answer is part of a
+    # list, and "missing" or "extra" decided from part of a list would be wrong: unreadable.
+    param($Response, [string]$What)
+    if ($null -ne (Get-Prop $Response '@odata.nextLink')) {
+        Stop-Unreadable ("{0}: Graph's answer has more than one page" -f $What)
+    }
+    Read-Items $Response 'value' $What
+}
+
+function Get-One {
+    param($Response, [string]$What)
+    $items = @(Read-Page $Response $What)
+    if ($items.Count -gt 1) { throw ("ambiguous: {0} objects match {1}; remove the duplicates in the portal and run again" -f $items.Count, $What) }
+    if ($items.Count -eq 0) { return $null }
+    return $items[0]
 }
 
 # ---------------------------------------------------------------------------------------------- az and Graph
@@ -165,6 +296,17 @@ function Invoke-Az {
     # The only place that starts az. Adds -o json --only-show-errors, checks the exit code, parses the JSON.
     param([Parameter(Mandatory)][string[]]$AzArgs)
     $all = @($AzArgs) + @('-o', 'json', '--only-show-errors')
+
+    # On Windows az is az.cmd, a batch file: cmd.exe reinterprets & | < > ^ ( ) and quotes in an argument, cutting it
+    # short or running part of it as a command. URLs reach this point percent-encoded and JSON bodies go through a
+    # file, so such a character means something is wrong: stop rather than send a mangled request. (Percent signs are
+    # left alone: the encoded URLs need them, and cmd.exe keeps them when no environment variable of that name exists.)
+    foreach ($arg in $all) {
+        if ($arg -match '[&|<>^()"\r\n]') {
+            throw ("refusing to pass an argument with a character cmd.exe would reinterpret to az: " + $arg)
+        }
+    }
+
     $prev = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'   # PS 5.1 turns native stderr into ErrorRecords; we read them ourselves
     try {
@@ -179,17 +321,19 @@ function Invoke-Az {
     $outText = (@($raw | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } |
             ForEach-Object { [string]$_ }) -join "`n").Trim()
     if ($code -ne 0) {
-        $shown = ($AzArgs | Where-Object { $_ -notlike '@*' } | Select-Object -First 6) -join ' '
+        $shown = (@($AzArgs | Where-Object { $_ -notlike '@*' }) | Select-Object -First 6) -join ' '
         if ($errText.Length -gt 600) { $errText = $errText.Substring(0, 600) + '...' }
         throw ("az failed (exit $code): az $shown`n$errText")
     }
     if ([string]::IsNullOrWhiteSpace($outText)) { return $null }
     try {
-        return ($outText | ConvertFrom-Json)
+        $parsed = $outText | ConvertFrom-Json
     }
     catch {
         throw ('az returned output that is not JSON: ' + $outText.Substring(0, [Math]::Min(200, $outText.Length)))
     }
+    # Graph's answers are objects; returning one can't unroll anything.
+    return $parsed
 }
 
 function Invoke-Graph {
@@ -234,12 +378,21 @@ function Get-FilterQuery {
     return ($Collection + '?$filter=' + [uri]::EscapeDataString($f))
 }
 
-function Get-One {
-    param($Response, [string]$What)
-    $items = @(ConvertTo-Array (Get-Prop $Response 'value'))
-    if ($items.Count -gt 1) { throw ("ambiguous: $($items.Count) objects match $What; remove the duplicates in the portal and run again") }
-    if ($items.Count -eq 0) { return $null }
-    return $items[0]
+function Invoke-Step {
+    # Runs one step. If Graph's answer can't be read, the step reports FAIL and returns $null, and the rest of the run
+    # is read-only: nothing is created, changed or removed on the strength of an answer the script didn't understand.
+    param([string]$StepName, [scriptblock]$Body)
+    try {
+        return (& $Body)
+    }
+    catch {
+        if (-not (Test-Unreadable $_.Exception)) { throw }
+        Add-Result FAIL ("{0}: could not read Graph's answer ({1}); nothing was changed" -f $StepName, $_.Exception.Message)
+        if (-not $script:ReadOnly) { Write-Note 'From here on the run is read-only: an answer it could not read must not lead to a change.' }
+        $script:ReadOnly = $true
+        $script:ReadFailed = $true
+        return $null
+    }
 }
 
 # ---------------------------------------------------------------------------------------------- manifest
@@ -251,25 +404,171 @@ $M = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Js
 if (-not $M.api.displayName.StartsWith('TxnWatch') -or -not $M.docs.displayName.StartsWith('TxnWatch')) {
     Stop-Preflight 'the manifest names an app that does not start with TxnWatch; this script refuses to touch it'
 }
-foreach ($u in $M.users) {
+foreach ($u in @($M.users)) {
     if (-not ([string]$u.upnPrefix).StartsWith('txnwatch-')) { Stop-Preflight 'the manifest names a user that does not start with txnwatch-' }
 }
 if (-not $PSBoundParameters.ContainsKey('ApiPort') -or $ApiPort -eq 0) { $ApiPort = [int]$M.apiPort }
 $redirectUri = 'https://localhost:' + $ApiPort + $M.docs.redirectPath
 
+# ---------------------------------------------------------------------------------------------- views: Graph objects, read and checked
+
+function Read-Scopes {
+    param($Api, [string]$What)
+    foreach ($s in @(Read-Items $Api 'oauth2PermissionScopes' $What)) {
+        $w = $What + ', a scope'
+        [pscustomobject]@{
+            id                      = Read-Id $s 'id' $w
+            value                   = Read-Text $s 'value' $w
+            isEnabled               = Read-Flag $s 'isEnabled' $w
+            type                    = Read-Text $s 'type' $w
+            adminConsentDisplayName = Read-Text $s 'adminConsentDisplayName' $w -AllowEmpty -AllowNull
+            adminConsentDescription = Read-Text $s 'adminConsentDescription' $w -AllowEmpty -AllowNull
+            userConsentDisplayName  = Read-Text $s 'userConsentDisplayName' $w -AllowEmpty -AllowNull -Optional
+            userConsentDescription  = Read-Text $s 'userConsentDescription' $w -AllowEmpty -AllowNull -Optional
+        }
+    }
+}
+
+function Read-Roles {
+    param($App, [string]$What)
+    foreach ($r in @(Read-Items $App 'appRoles' $What)) {
+        $w = $What + ', an app role'
+        [pscustomobject]@{
+            id                 = Read-Id $r 'id' $w
+            value              = Read-Text $r 'value' $w
+            isEnabled          = Read-Flag $r 'isEnabled' $w
+            displayName        = Read-Text $r 'displayName' $w -AllowEmpty -AllowNull
+            description        = Read-Text $r 'description' $w -AllowEmpty -AllowNull
+            allowedMemberTypes = @(Read-TextItems $r 'allowedMemberTypes' $w)
+        }
+    }
+}
+
+function Read-Permissions {
+    # requiredResourceAccess as 'resourceAppId|permissionId|type' keys, emitted one by one.
+    param($App, [string]$What)
+    foreach ($r in @(Read-Items $App 'requiredResourceAccess' $What)) {
+        $w = $What + ', a requested permission'
+        $resource = Read-Id $r 'resourceAppId' $w
+        foreach ($ra in @(Read-Items $r 'resourceAccess' $w)) {
+            $id = Read-Id $ra 'id' $w
+            $type = Read-Text $ra 'type' $w
+            if (@('Scope', 'Role') -cnotcontains $type) { Stop-Unreadable ("{0}: type '{1}' is neither Scope nor Role" -f $w, $type) }
+            $resource + '|' + $id + '|' + $type
+        }
+    }
+}
+
+function Read-AppView {
+    # An app registration: every property the script compares or writes back, read and checked.
+    param($App, [string]$Label)
+    $what = "app registration '$Label'"
+    $api = Read-Object $App 'api' $what
+    $web = Read-Object $App 'web' $what
+    $implicit = Read-Object $web 'implicitGrantSettings' ($what + ', web')
+    $version = (Get-Field $api 'requestedAccessTokenVersion' ($what + ', api')).Value
+    if ($null -eq $version) { $version = 1 }   # null means version 1 tokens
+    elseif (($version -isnot [int]) -and ($version -isnot [long])) {
+        Stop-Unreadable ("{0}: 'requestedAccessTokenVersion' is not a number" -f $what)
+    }
+    return [pscustomobject]@{
+        Id                   = Read-Id $App 'id' $what
+        AppId                = Read-Id $App 'appId' $what
+        SignInAudience       = Read-Text $App 'signInAudience' $what
+        IdentifierUris       = @(Read-TextItems $App 'identifierUris' $what)
+        TokenVersion         = [int]$version
+        Scopes               = @(Read-Scopes $api ($what + ', api'))
+        Roles                = @(Read-Roles $App $what)
+        Permissions          = @(Read-Permissions $App $what)
+        WebRedirectUris      = @(Read-TextItems $web 'redirectUris' ($what + ', web'))
+        SpaRedirectUris      = @(Read-TextItems (Read-Object $App 'spa' $what) 'redirectUris' ($what + ', spa'))
+        PublicRedirectUris   = @(Read-TextItems (Read-Object $App 'publicClient' $what) 'redirectUris' ($what + ', publicClient'))
+        ImplicitAccessTokens = Read-Flag $implicit 'enableAccessTokenIssuance' ($what + ', implicit grant')
+        ImplicitIdTokens     = Read-Flag $implicit 'enableIdTokenIssuance' ($what + ', implicit grant')
+        Secrets              = @(Read-Items $App 'passwordCredentials' $what).Count
+        Certificates         = @(Read-Items $App 'keyCredentials' $what).Count
+    }
+}
+
+function Read-SpView {
+    param($Sp, [string]$Label)
+    $what = "service principal for '$Label'"
+    return [pscustomobject]@{
+        Id                 = Read-Id $Sp 'id' $what
+        AppId              = Read-Id $Sp 'appId' $what
+        AssignmentRequired = Read-Flag $Sp 'appRoleAssignmentRequired' $what
+    }
+}
+
+function Read-GraphView {
+    # Microsoft Graph's service principal: its object id (consent is granted on it) and the ids of the delegated
+    # permissions the docs app requests, looked up by value.
+    $what = 'the Microsoft Graph service principal'
+    $sp = Get-One (Invoke-Graph -Method GET -Path (Get-FilterQuery '/servicePrincipals' 'appId' $script:GraphAppId)) $what
+    if ($null -eq $sp) { throw ($what + ' was not found in this tenant') }
+    $scopes = @(Read-Items $sp 'oauth2PermissionScopes' $what)
+    $ids = @{}
+    foreach ($perm in @($M.docs.graphDelegatedPermissions)) {
+        $found = @($scopes | Where-Object { (Get-Prop $_ 'value') -ceq $perm })
+        if ($found.Count -ne 1) { throw ("{0} has {1} delegated permission(s) named '{2}', expected 1" -f $what, $found.Count, $perm) }
+        $ids[$perm] = Read-Id $found[0] 'id' ($what + ", permission '$perm'")
+    }
+    return [pscustomobject]@{ Id = Read-Id $sp 'id' $what; ScopeIds = $ids }
+}
+
+function Read-Grants {
+    param($Response, [string]$What)
+    foreach ($g in @(Read-Page $Response $What)) {
+        $w = $What + ', a grant'
+        $scope = [string](Read-Text $g 'scope' $w -AllowEmpty -AllowNull)
+        [pscustomobject]@{
+            id          = Read-Text $g 'id' $w
+            resourceId  = Read-Id $g 'resourceId' $w
+            consentType = Read-Text $g 'consentType' $w
+            scopes      = @($scope -split '\s+' | Where-Object { $_ -ne '' })
+        }
+    }
+}
+
+function Read-Assignments {
+    param($Response, [string]$What)
+    foreach ($x in @(Read-Page $Response $What)) {
+        $w = $What + ', an assignment'
+        [pscustomobject]@{
+            id                   = Read-Text $x 'id' $w
+            principalId          = Read-Id $x 'principalId' $w
+            appRoleId            = Read-Id $x 'appRoleId' $w
+            principalDisplayName = Read-Text $x 'principalDisplayName' $w -AllowEmpty -AllowNull -Optional
+        }
+    }
+}
+
+function Find-App {
+    param([string]$DisplayName)
+    return (Get-One (Invoke-Graph -Method GET -Path (Get-FilterQuery '/applications' 'displayName' $DisplayName)) "app registration '$DisplayName'")
+}
+
 # ---------------------------------------------------------------------------------------------- API app
 
 function New-ScopeBody {
-    param([string]$Id)
+    # The manifest's scope with the given id. User-consent texts are kept from the existing scope: the manifest has none.
+    param([string]$Id, $Current)
     $s = $M.api.scope
-    return [ordered]@{
+    $b = [ordered]@{
         id                      = $Id
         isEnabled               = $true
         value                   = $s.value
         type                    = $s.type
         adminConsentDisplayName = $s.adminConsentDisplayName
         adminConsentDescription = $s.adminConsentDescription
+        userConsentDisplayName  = $null
+        userConsentDescription  = $null
     }
+    if ($null -ne $Current) {
+        $b['userConsentDisplayName'] = $Current.userConsentDisplayName
+        $b['userConsentDescription'] = $Current.userConsentDescription
+    }
+    return $b
 }
 
 function New-RoleBody {
@@ -280,244 +579,242 @@ function New-RoleBody {
         value              = $Role.value
         displayName        = $Role.displayName
         description        = $Role.description
-        allowedMemberTypes = @($Role.allowedMemberTypes)
+        allowedMemberTypes = [object[]]@($Role.allowedMemberTypes)
     }
 }
 
-function Copy-AppItem {
-    # Keeps only the properties Graph accepts back, from an existing scope or role.
+function ConvertTo-ItemBody {
+    # An existing scope or role (as read), written back as it is, enabled or not.
     param($Item, [string]$Kind, [bool]$Enabled)
-    $names = @('id', 'value', 'displayName', 'description', 'allowedMemberTypes')
-    if ($Kind -eq 'scope') { $names = @('id', 'value', 'type', 'adminConsentDisplayName', 'adminConsentDescription', 'userConsentDisplayName', 'userConsentDescription') }
-    $copy = [ordered]@{}
-    foreach ($n in $names) {
-        $v = Get-Prop $Item $n
-        if ($null -ne $v) { $copy[$n] = $v }
+    if ($Kind -eq 'scope') {
+        return [ordered]@{
+            id                      = $Item.id
+            isEnabled               = $Enabled
+            value                   = $Item.value
+            type                    = $Item.type
+            adminConsentDisplayName = $Item.adminConsentDisplayName
+            adminConsentDescription = $Item.adminConsentDescription
+            userConsentDisplayName  = $Item.userConsentDisplayName
+            userConsentDescription  = $Item.userConsentDescription
+        }
     }
-    $copy['isEnabled'] = $Enabled
-    return $copy
+    return [ordered]@{
+        id                 = $Item.id
+        isEnabled          = $Enabled
+        value              = $Item.value
+        displayName        = $Item.displayName
+        description        = $Item.description
+        allowedMemberTypes = [object[]]@($Item.allowedMemberTypes)
+    }
 }
 
 function Sync-ApiCollection {
-    # Scopes and roles: add what is missing; report differences and extras; fix or remove them only with -Force.
+    # Scopes or app roles: add what is missing; report differences and extras; fix or remove them only with -Force.
+    # Graph replaces the whole list on PATCH, so the list sent back holds every item, each as it was read.
     param($App, [ValidateSet('scope', 'role')][string]$Kind)
     $isScope = ($Kind -eq 'scope')
     if ($isScope) {
-        $existing = @(ConvertTo-Array (Get-Prop (Get-Prop $App 'api') 'oauth2PermissionScopes'))
+        $existing = @($App.Scopes)
         $wanted = @($M.api.scope)
-        $compare = @('isEnabled', 'type', 'adminConsentDisplayName', 'adminConsentDescription')
+        $compare = @('value', 'isEnabled', 'type', 'adminConsentDisplayName', 'adminConsentDescription')
     }
     else {
-        $existing = @(ConvertTo-Array (Get-Prop $App 'appRoles'))
+        $existing = @($App.Roles)
         $wanted = @($M.api.appRoles)
-        $compare = @('isEnabled', 'displayName', 'description', 'allowedMemberTypes')
+        $compare = @('value', 'isEnabled', 'displayName', 'description', 'allowedMemberTypes')
     }
+    $wantedValues = @($wanted | ForEach-Object { [string]$_.value })
     $final = New-Object System.Collections.ArrayList     # the list after the change
-    $phase1 = New-Object System.Collections.ArrayList    # same list, with items to change or remove disabled first
+    $phase1 = New-Object System.Collections.ArrayList    # the same list, items to change or remove disabled first
     $changed = $false
     $needDisable = $false
-    $known = @{}
 
     foreach ($w in $wanted) {
-        $known[[string]$w.value] = $true
-        $cur = $existing | Where-Object { (Get-Prop $_ 'value') -ceq $w.value } | Select-Object -First 1
-        if ($null -eq $cur) {
+        # Matched case-insensitively, as Graph keeps values unique; a difference in case is reported as DIFFERS.
+        $matching = @($existing | Where-Object { $_.value -eq $w.value })
+        if ($matching.Count -eq 0) {
             if ($script:ReadOnly) {
-                Add-Result MISSING "$Kind '$($w.value)' is not defined on the API app"
+                Add-Result MISSING ("{0} '{1}' is not defined on the API app" -f $Kind, $w.value)
             }
             else {
                 $id = [guid]::NewGuid().ToString()
-                if ($isScope) { $body = New-ScopeBody -Id $id } else { $body = New-RoleBody -Role $w -Id $id }
+                if ($isScope) { $body = New-ScopeBody -Id $id -Current $null } else { $body = New-RoleBody -Role $w -Id $id }
                 [void]$final.Add($body); [void]$phase1.Add($body); $changed = $true
-                Add-Result CREATED "$Kind '$($w.value)'"
+                Add-Result CREATED ("{0} '{1}'" -f $Kind, $w.value)
             }
             continue
         }
-        if ($isScope) { $want = New-ScopeBody -Id (Get-Prop $cur 'id') } else { $want = New-RoleBody -Role $w -Id (Get-Prop $cur 'id') }
+        $cur = $matching[0]
+        if ($isScope) { $want = New-ScopeBody -Id $cur.id -Current $cur } else { $want = New-RoleBody -Role $w -Id $cur.id }
         $diff = @()
         foreach ($k in $compare) {
             if ($k -eq 'allowedMemberTypes') {
-                if (-not (Test-SameList (Get-Prop $cur $k) $want[$k])) { $diff += $k }
+                if (-not (Test-SameList @($cur.allowedMemberTypes) @($want[$k]))) { $diff += $k }
             }
-            elseif (-not (Test-SameText (Get-Prop $cur $k) $want[$k])) { $diff += $k }
+            elseif (-not (Test-SameText $cur.$k $want[$k])) { $diff += $k }
         }
         if ($diff.Count -eq 0) {
-            [void]$final.Add($want); [void]$phase1.Add($want)
-            Add-Result OK "$Kind '$($w.value)' matches"
+            $keep = ConvertTo-ItemBody -Item $cur -Kind $Kind -Enabled $cur.isEnabled
+            [void]$final.Add($keep); [void]$phase1.Add($keep)
+            Add-Result OK ("{0} '{1}' matches" -f $Kind, $w.value)
         }
-        elseif ($Force -and -not $script:ReadOnly) {
+        elseif (Test-CanChange) {
             [void]$final.Add($want)
-            $off = Copy-AppItem -Item $want -Kind $Kind -Enabled $false
-            [void]$phase1.Add($off)
+            [void]$phase1.Add((ConvertTo-ItemBody -Item $cur -Kind $Kind -Enabled $false))
             $changed = $true; $needDisable = $true
-            Add-Result UPDATED "$Kind '$($w.value)': fixing $($diff -join ', ') (disabled, saved, then changed)"
+            Add-Result UPDATED ("{0} '{1}': fixing {2} (disabled, saved, then changed)" -f $Kind, $w.value, ($diff -join ', '))
         }
         else {
-            $keep = Copy-AppItem -Item $cur -Kind $Kind -Enabled ([bool](Get-Prop $cur 'isEnabled'))
+            $keep = ConvertTo-ItemBody -Item $cur -Kind $Kind -Enabled $cur.isEnabled
             [void]$final.Add($keep); [void]$phase1.Add($keep)
-            Add-Result DIFFERS "$Kind '$($w.value)' differs in $($diff -join ', '); run with -Force to fix it"
+            Add-Result DIFFERS ("{0} '{1}' differs in {2}; run with -Force to fix it" -f $Kind, $w.value, ($diff -join ', '))
         }
     }
 
     foreach ($e in $existing) {
-        $v = [string](Get-Prop $e 'value')
-        if ($known.ContainsKey($v)) { continue }
-        if ($Force -and -not $script:ReadOnly) {
-            [void]$phase1.Add((Copy-AppItem -Item $e -Kind $Kind -Enabled $false))
+        if (@($wantedValues | Where-Object { $_ -eq $e.value }).Count -gt 0) { continue }
+        if (Test-CanChange) {
+            [void]$phase1.Add((ConvertTo-ItemBody -Item $e -Kind $Kind -Enabled $false))
             $changed = $true; $needDisable = $true
-            Add-Result UPDATED "$Kind '$v' is not in the manifest: removing it (disabled, saved, then removed)"
+            Add-Result UPDATED ("{0} '{1}' is not in the manifest: removing it (disabled, saved, then removed)" -f $Kind, $e.value)
         }
         else {
-            $keep = Copy-AppItem -Item $e -Kind $Kind -Enabled ([bool](Get-Prop $e 'isEnabled'))
+            $keep = ConvertTo-ItemBody -Item $e -Kind $Kind -Enabled $e.isEnabled
             [void]$final.Add($keep); [void]$phase1.Add($keep)
-            Add-Result EXTRA "$Kind '$v' is not in the manifest; run with -Force to remove it"
+            Add-Result EXTRA ("{0} '{1}' is not in the manifest; run with -Force to remove it" -f $Kind, $e.value)
         }
     }
 
     if ($changed) {
-        $path = '/applications/' + $App.id
+        $path = '/applications/' + $App.Id
         if ($needDisable) {
-            if ($isScope) { $b1 = @{ api = @{ oauth2PermissionScopes = @($phase1) } } } else { $b1 = @{ appRoles = @($phase1) } }
+            if ($isScope) { $b1 = @{ api = @{ oauth2PermissionScopes = $phase1.ToArray() } } } else { $b1 = @{ appRoles = $phase1.ToArray() } }
             [void](Invoke-Graph -Method PATCH -Path $path -Body $b1)
         }
-        if ($isScope) { $b2 = @{ api = @{ oauth2PermissionScopes = @($final) } } } else { $b2 = @{ appRoles = @($final) } }
+        if ($isScope) { $b2 = @{ api = @{ oauth2PermissionScopes = $final.ToArray() } } } else { $b2 = @{ appRoles = $final.ToArray() } }
         [void](Invoke-Graph -Method PATCH -Path $path -Body $b2)
     }
-}
-
-function Find-App {
-    param([string]$DisplayName)
-    $r = Invoke-Graph -Method GET -Path (Get-FilterQuery '/applications' 'displayName' $DisplayName)
-    return (Get-One $r "app registration '$DisplayName'")
+    return $changed
 }
 
 function Sync-ApiApp {
     $a = $M.api
-    $app = Find-App $a.displayName
-    if ($null -eq $app) {
+    $label = $a.displayName
+    $raw = Find-App $label
+    if ($null -eq $raw) {
         if ($script:ReadOnly) {
-            Add-Result MISSING "app registration '$($a.displayName)' (guide steps 2 to 6)"
+            Add-Result MISSING "app registration '$label' (guide steps 2 to 6)"
             return $null
         }
-        $roles = @()
-        foreach ($r in $a.appRoles) { $roles += , (New-RoleBody -Role $r -Id ([guid]::NewGuid().ToString())) }
+        $roles = New-Object System.Collections.ArrayList
+        foreach ($r in @($a.appRoles)) { [void]$roles.Add((New-RoleBody -Role $r -Id ([guid]::NewGuid().ToString()))) }
         $body = [ordered]@{
-            displayName    = $a.displayName
+            displayName    = $label
             signInAudience = $a.signInAudience
             api            = [ordered]@{
                 requestedAccessTokenVersion = [int]$a.requestedAccessTokenVersion
-                oauth2PermissionScopes      = @((New-ScopeBody -Id ([guid]::NewGuid().ToString())))
+                oauth2PermissionScopes      = [object[]]@((New-ScopeBody -Id ([guid]::NewGuid().ToString()) -Current $null))
             }
-            appRoles       = $roles
+            appRoles       = $roles.ToArray()
         }
         $created = Invoke-Graph -Method POST -Path '/applications' -Body $body
-        $uri = $a.identifierUri.Replace('{appId}', $created.appId)
-        Invoke-WithRetry { [void](Invoke-Graph -Method PATCH -Path ('/applications/' + $created.id) -Body @{ identifierUris = @($uri) }) }
-        Add-Result CREATED "app registration '$($a.displayName)'"
-        $app = Invoke-WithRetry { Invoke-Graph -Method GET -Path ('/applications/' + $created.id) }
+        $createdId = Read-Id $created 'id' "the new app registration '$label'"
+        $createdAppId = Read-Id $created 'appId' "the new app registration '$label'"
+        $uri = $a.identifierUri.Replace('{appId}', $createdAppId)
+        Invoke-WithRetry { [void](Invoke-Graph -Method PATCH -Path ('/applications/' + $createdId) -Body @{ identifierUris = [object[]]@($uri) }) } | Out-Null
+        Add-Result CREATED "app registration '$label'"
+        $raw = Invoke-WithRetry { Invoke-Graph -Method GET -Path ('/applications/' + $createdId) }
     }
     else {
-        Add-Result OK "app registration '$($a.displayName)' found"
+        Add-Result OK "app registration '$label' found"
     }
-    $path = '/applications/' + $app.id
+
+    # Everything is read and checked before anything is written.
+    $app = Read-AppView $raw $label
+    $path = '/applications/' + $app.Id
     $dirty = $false
 
-    if (Test-SameText (Get-Prop $app 'signInAudience') $a.signInAudience) { Add-Result OK "sign-in audience is $($a.signInAudience)" }
-    else { Add-Result DIFFERS "sign-in audience is '$(Get-Prop $app 'signInAudience')', expected $($a.signInAudience); change it in the portal (Authentication, Supported account types)" }
+    if (Test-SameText $app.SignInAudience $a.signInAudience) { Add-Result OK "sign-in audience is $($a.signInAudience)" }
+    else { Add-Result DIFFERS "sign-in audience is '$($app.SignInAudience)', expected $($a.signInAudience); change it in the portal (Authentication, Supported account types)" }
 
-    $wantUri = $a.identifierUri.Replace('{appId}', $app.appId)
-    $uris = @(ConvertTo-Array (Get-Prop $app 'identifierUris'))
-    if ($uris -contains $wantUri) { Add-Result OK "identifier URI $wantUri" }
+    $wantUri = $a.identifierUri.Replace('{appId}', $app.AppId)
+    $uris = @($app.IdentifierUris)
+    $extraUris = @($uris | Where-Object { $_ -cne $wantUri })
+    $target = $null
+    if ($uris -ccontains $wantUri) { Add-Result OK "identifier URI $wantUri" }
     elseif ($script:ReadOnly) { Add-Result MISSING "identifier URI $wantUri" }
-    else {
-        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ identifierUris = @($uris + $wantUri) })
-        Add-Result UPDATED "identifier URI $wantUri"; $dirty = $true
+    else { $target = @($uris + $wantUri); Add-Result UPDATED "identifier URI $wantUri added" }
+    foreach ($x in $extraUris) {
+        if (Test-CanChange) { $target = @($wantUri); Add-Result UPDATED "removed extra identifier URI $x" }
+        else { Add-Result EXTRA "identifier URI $x is not in the manifest; run with -Force to remove it" }
     }
-    foreach ($x in $uris) {
-        if ($x -cne $wantUri) {
-            if ($Force -and -not $script:ReadOnly) {
-                [void](Invoke-Graph -Method PATCH -Path $path -Body @{ identifierUris = @($wantUri) })
-                Add-Result UPDATED "removed extra identifier URI $x"; $dirty = $true
-            }
-            else { Add-Result EXTRA "identifier URI $x is not in the manifest; run with -Force to remove it" }
-        }
+    if ($null -ne $target) {
+        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ identifierUris = [object[]]$target }); $dirty = $true
     }
 
-    $ver = Get-Prop (Get-Prop $app 'api') 'requestedAccessTokenVersion'
-    if ($null -eq $ver) { $ver = 1 }
-    if ([int]$ver -eq [int]$a.requestedAccessTokenVersion) { Add-Result OK "access token version is $ver" }
-    elseif ($script:ReadOnly) { Add-Result DIFFERS "access token version is $ver, expected $($a.requestedAccessTokenVersion) (guide step 5)" }
+    if ($app.TokenVersion -eq [int]$a.requestedAccessTokenVersion) { Add-Result OK "access token version is $($app.TokenVersion)" }
+    elseif ($script:ReadOnly) { Add-Result DIFFERS "access token version is $($app.TokenVersion), expected $($a.requestedAccessTokenVersion) (guide step 5)" }
     else {
         [void](Invoke-Graph -Method PATCH -Path $path -Body @{ api = @{ requestedAccessTokenVersion = [int]$a.requestedAccessTokenVersion } })
         Add-Result UPDATED "access token version set to $($a.requestedAccessTokenVersion)"; $dirty = $true
     }
 
-    Sync-ApiCollection -App $app -Kind 'scope'
-    Sync-ApiCollection -App $app -Kind 'role'
+    if (Sync-ApiCollection -App $app -Kind 'scope') { $dirty = $true }
+    if (Sync-ApiCollection -App $app -Kind 'role') { $dirty = $true }
 
-    $rra = @(ConvertTo-Array (Get-Prop $app 'requiredResourceAccess'))
-    if ($rra.Count -eq 0) { Add-Result OK 'no API permissions requested (the API calls nothing)' }
-    elseif ($Force -and -not $script:ReadOnly) {
-        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ requiredResourceAccess = @() })
+    if ($app.Permissions.Count -eq 0) { Add-Result OK 'no API permissions requested (the API calls nothing)' }
+    elseif (Test-CanChange) {
+        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ requiredResourceAccess = [object[]]@() })
         Add-Result UPDATED 'removed the API permissions from the API app'; $dirty = $true
     }
     else { Add-Result EXTRA 'the API app requests API permissions (for example the default Graph User.Read); run with -Force to remove them (guide step 6)' }
 
-    $uriCount = 0
-    foreach ($section in @('web', 'spa', 'publicClient')) {
-        $uriCount += @(ConvertTo-Array (Get-Prop (Get-Prop $app $section) 'redirectUris')).Count
-    }
+    $uriCount = $app.WebRedirectUris.Count + $app.SpaRedirectUris.Count + $app.PublicRedirectUris.Count
     if ($uriCount -eq 0) { Add-Result OK 'API app has no redirect URIs' }
-    elseif ($Force -and -not $script:ReadOnly) {
-        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ web = @{ redirectUris = @() }; spa = @{ redirectUris = @() }; publicClient = @{ redirectUris = @() } })
+    elseif (Test-CanChange) {
+        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ web = @{ redirectUris = [object[]]@() }; spa = @{ redirectUris = [object[]]@() }; publicClient = @{ redirectUris = [object[]]@() } })
         Add-Result UPDATED 'removed the redirect URIs from the API app'; $dirty = $true
     }
     else { Add-Result EXTRA "the API app has $uriCount redirect URI(s); it needs none; run with -Force to remove them" }
 
-    $credCount = @(ConvertTo-Array (Get-Prop $app 'passwordCredentials')).Count + @(ConvertTo-Array (Get-Prop $app 'keyCredentials')).Count
+    $credCount = $app.Secrets + $app.Certificates
     if ($credCount -eq 0) { Add-Result OK 'API app has no secrets or certificates' }
     else { Add-Result EXTRA "the API app has $credCount secret or certificate credential(s); it needs none, remove them in the portal" }
 
-    if ($dirty) { $app = Invoke-Graph -Method GET -Path $path }
-    elseif (-not $script:ReadOnly) { $app = Invoke-Graph -Method GET -Path $path }
+    if ($dirty) { $app = Read-AppView (Invoke-Graph -Method GET -Path $path) $label }
     return $app
 }
 
 # ---------------------------------------------------------------------------------------------- service principals
 
-function Find-ServicePrincipal {
-    param([string]$AppId)
-    $r = Invoke-Graph -Method GET -Path (Get-FilterQuery '/servicePrincipals' 'appId' $AppId)
-    return (Get-One $r "service principal for app $AppId")
-}
-
 function Sync-ServicePrincipal {
     param($App, [string]$Label, [bool]$AssignmentRequired)
     if ($null -eq $App) {
-        Add-Result MISSING "service principal (enterprise application) for $Label (its app registration is missing)"
+        Add-Result MISSING "service principal (enterprise application) for '$Label' (its app registration is missing or could not be read)"
         return $null
     }
-    $sp = Find-ServicePrincipal -AppId $App.appId
-    if ($null -eq $sp) {
+    $raw = Get-One (Invoke-Graph -Method GET -Path (Get-FilterQuery '/servicePrincipals' 'appId' $App.AppId)) "service principal for '$Label'"
+    if ($null -eq $raw) {
         if ($script:ReadOnly) {
             Add-Result MISSING "service principal (enterprise application) for '$Label'"
             return $null
         }
-        $body = @{ appId = $App.appId }
+        $body = @{ appId = $App.AppId }
         if ($AssignmentRequired) { $body['appRoleAssignmentRequired'] = $true }
-        $sp = Invoke-WithRetry { Invoke-Graph -Method POST -Path '/servicePrincipals' -Body $body }
+        $raw = Invoke-WithRetry { Invoke-Graph -Method POST -Path '/servicePrincipals' -Body $body }
         Add-Result CREATED "service principal (enterprise application) for '$Label'"
     }
     else {
         Add-Result OK "service principal (enterprise application) for '$Label' found"
     }
+    $sp = Read-SpView $raw $Label
     if ($AssignmentRequired) {
-        $req = Get-Prop $sp 'appRoleAssignmentRequired'
-        if ($req -eq $true) { Add-Result OK "'$Label': assignment required is on" }
+        if ($sp.AssignmentRequired) { Add-Result OK "'$Label': assignment required is on" }
         elseif ($script:ReadOnly) { Add-Result FAIL "'$Label': assignment required is OFF: any user of the tenant could get a token (guide step 7)" }
         else {
-            [void](Invoke-Graph -Method PATCH -Path ('/servicePrincipals/' + $sp.id) -Body @{ appRoleAssignmentRequired = $true })
+            [void](Invoke-Graph -Method PATCH -Path ('/servicePrincipals/' + $sp.Id) -Body @{ appRoleAssignmentRequired = $true })
             Add-Result UPDATED "'$Label': assignment required switched on"
+            $sp.AssignmentRequired = $true
         }
     }
     return $sp
@@ -525,203 +822,189 @@ function Sync-ServicePrincipal {
 
 # ---------------------------------------------------------------------------------------------- docs app
 
-function Get-RraKeys {
-    # Flattens requiredResourceAccess into 'resourceAppId|permissionId|type' strings.
-    param($Rra)
-    $keys = @()
-    foreach ($r in @(ConvertTo-Array $Rra)) {
-        foreach ($ra in @(ConvertTo-Array (Get-Prop $r 'resourceAccess'))) {
-            $keys += ([string](Get-Prop $r 'resourceAppId') + '|' + [string](Get-Prop $ra 'id') + '|' + [string](Get-Prop $ra 'type'))
-        }
-    }
-    return , @($keys)
-}
-
 function ConvertTo-Rra {
+    # 'resourceAppId|permissionId|type' keys → requiredResourceAccess.
     param([string[]]$Keys)
     $byRes = [ordered]@{}
-    foreach ($k in $Keys) {
+    foreach ($k in @($Keys)) {
         $p = $k.Split('|')
         if (-not $byRes.Contains($p[0])) { $byRes[$p[0]] = New-Object System.Collections.ArrayList }
         [void]$byRes[$p[0]].Add([ordered]@{ id = $p[1]; type = $p[2] })
     }
-    $out = @()
-    foreach ($res in $byRes.Keys) { $out += , ([ordered]@{ resourceAppId = $res; resourceAccess = @($byRes[$res]) }) }
-    return , @($out)
+    $out = New-Object System.Collections.ArrayList
+    foreach ($res in $byRes.Keys) { [void]$out.Add([ordered]@{ resourceAppId = $res; resourceAccess = $byRes[$res].ToArray() }) }
+    # A dictionary in an array: returned as the only item of a one-item array would be unrolled, so the caller wraps.
+    foreach ($item in $out) { $item }
 }
 
 function Sync-DocsApp {
-    param($ApiApp, $GraphSp)
+    param($ApiApp, $Graph)
     $d = $M.docs
     $label = $d.displayName
     $scopeValue = $M.api.scope.value
 
-    # The permissions the docs app must request: the API's scope plus Graph openid and profile, found by value.
-    $wantKeys = @()
-    $apiScopeId = $null
-    if ($null -ne $ApiApp) {
-        $sc = @(ConvertTo-Array (Get-Prop (Get-Prop $ApiApp 'api') 'oauth2PermissionScopes')) |
-            Where-Object { (Get-Prop $_ 'value') -ceq $scopeValue } | Select-Object -First 1
-        if ($null -ne $sc) { $apiScopeId = $sc.id; $wantKeys += ($ApiApp.appId + '|' + $apiScopeId + '|Scope') }
-    }
-    foreach ($perm in $d.graphDelegatedPermissions) {
-        $gs = @(ConvertTo-Array (Get-Prop $GraphSp 'oauth2PermissionScopes')) |
-            Where-Object { (Get-Prop $_ 'value') -ceq $perm } | Select-Object -First 1
-        if ($null -eq $gs) { throw "Microsoft Graph has no delegated permission '$perm'" }
-        $wantKeys += ($script:GraphAppId + '|' + $gs.id + '|Scope')
+    # The permissions the docs app must request: the API's scope and Graph's delegated permissions, by their ids in
+    # this tenant. Unknown (and then neither added nor removed) unless both were read.
+    $wantKeys = $null
+    $why = $null
+    if ($null -eq $ApiApp) { $why = 'the API app is missing or could not be read' }
+    elseif ($null -eq $Graph) { $why = "Microsoft Graph's permissions could not be read" }
+    else {
+        $apiScope = @($ApiApp.Scopes | Where-Object { $_.value -ceq $scopeValue })
+        if ($apiScope.Count -eq 0) { $why = "the API app has no scope '$scopeValue'" }
+        else {
+            $wantKeys = @($ApiApp.AppId + '|' + $apiScope[0].id + '|Scope')
+            foreach ($perm in @($d.graphDelegatedPermissions)) { $wantKeys += ($script:GraphAppId + '|' + $Graph.ScopeIds[$perm] + '|Scope') }
+        }
     }
 
-    $app = Find-App $label
-    if ($null -eq $app) {
+    $raw = Find-App $label
+    if ($null -eq $raw) {
         if ($script:ReadOnly) {
             Add-Result MISSING "app registration '$label' (guide steps 8 and 9)"
             return $null
         }
-        if ($null -eq $apiScopeId) { throw "cannot create '$label': the API app's scope '$scopeValue' does not exist" }
+        if ($null -eq $wantKeys) {
+            Add-Result FAIL "cannot create '$label': $why"
+            return $null
+        }
         $body = [ordered]@{
             displayName            = $label
             signInAudience         = $d.signInAudience
-            spa                    = [ordered]@{ redirectUris = @($redirectUri) }
-            requiredResourceAccess = (ConvertTo-Rra -Keys $wantKeys)
+            spa                    = [ordered]@{ redirectUris = [object[]]@($redirectUri) }
+            requiredResourceAccess = [object[]]@(ConvertTo-Rra -Keys $wantKeys)
         }
         $created = Invoke-Graph -Method POST -Path '/applications' -Body $body
+        $createdId = Read-Id $created 'id' "the new app registration '$label'"
         Add-Result CREATED "app registration '$label' (SPA redirect URI $redirectUri)"
-        $app = Invoke-WithRetry { Invoke-Graph -Method GET -Path ('/applications/' + $created.id) }
+        $raw = Invoke-WithRetry { Invoke-Graph -Method GET -Path ('/applications/' + $createdId) }
     }
     else {
         Add-Result OK "app registration '$label' found"
     }
-    $path = '/applications/' + $app.id
 
-    if (Test-SameText (Get-Prop $app 'signInAudience') $d.signInAudience) { Add-Result OK "sign-in audience is $($d.signInAudience)" }
-    else { Add-Result DIFFERS "'$label': sign-in audience is '$(Get-Prop $app 'signInAudience')', expected $($d.signInAudience); change it in the portal" }
+    # Everything is read and checked before anything is written.
+    $app = Read-AppView $raw $label
+    $path = '/applications/' + $app.Id
+    $dirty = $false
+
+    if (Test-SameText $app.SignInAudience $d.signInAudience) { Add-Result OK "sign-in audience is $($d.signInAudience)" }
+    else { Add-Result DIFFERS "'$label': sign-in audience is '$($app.SignInAudience)', expected $($d.signInAudience); change it in the portal" }
 
     # SPA redirect URI
-    $spa = @(ConvertTo-Array (Get-Prop (Get-Prop $app 'spa') 'redirectUris'))
-    if ($spa -contains $redirectUri) { Add-Result OK "SPA redirect URI $redirectUri" }
+    $spa = @($app.SpaRedirectUris)
+    $target = $null
+    if ($spa -ccontains $redirectUri) { Add-Result OK "SPA redirect URI $redirectUri" }
     elseif ($script:ReadOnly) { Add-Result MISSING "SPA redirect URI $redirectUri (guide step 8)" }
-    else {
-        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ spa = @{ redirectUris = @($spa + $redirectUri) } })
-        Add-Result UPDATED "SPA redirect URI $redirectUri added"
+    else { $target = @($spa + $redirectUri); Add-Result UPDATED "SPA redirect URI $redirectUri added" }
+    foreach ($x in @($spa | Where-Object { $_ -cne $redirectUri })) {
+        if (Test-CanChange) { $target = @($redirectUri); Add-Result UPDATED "removed extra SPA redirect URI $x" }
+        else { Add-Result EXTRA "extra SPA redirect URI $x; run with -Force to remove it" }
     }
-    foreach ($x in $spa) {
-        if ($x -cne $redirectUri) {
-            if ($Force -and -not $script:ReadOnly) {
-                [void](Invoke-Graph -Method PATCH -Path $path -Body @{ spa = @{ redirectUris = @($redirectUri) } })
-                Add-Result UPDATED "removed extra SPA redirect URI $x"
-            }
-            else { Add-Result EXTRA "extra SPA redirect URI $x; run with -Force to remove it" }
-        }
+    if ($null -ne $target) {
+        [void](Invoke-Graph -Method PATCH -Path $path -Body @{ spa = @{ redirectUris = [object[]]$target } }); $dirty = $true
     }
-    foreach ($section in @('web', 'publicClient')) {
-        $other = @(ConvertTo-Array (Get-Prop (Get-Prop $app $section) 'redirectUris'))
-        if ($other.Count -gt 0) {
-            if ($Force -and -not $script:ReadOnly) {
-                [void](Invoke-Graph -Method PATCH -Path $path -Body @{ $section = @{ redirectUris = @() } })
-                Add-Result UPDATED "removed $($other.Count) redirect URI(s) from the '$section' platform (the docs page must use the SPA platform)"
-            }
-            else { Add-Result EXTRA "$($other.Count) redirect URI(s) on the '$section' platform; the docs page must use the SPA platform; run with -Force to remove them" }
+    foreach ($platform in @(@{ Name = 'web'; Uris = @($app.WebRedirectUris) }, @{ Name = 'publicClient'; Uris = @($app.PublicRedirectUris) })) {
+        $count = $platform.Uris.Count
+        if ($count -eq 0) { continue }
+        if (Test-CanChange) {
+            [void](Invoke-Graph -Method PATCH -Path $path -Body @{ $platform.Name = @{ redirectUris = [object[]]@() } }); $dirty = $true
+            Add-Result UPDATED "removed $count redirect URI(s) from the '$($platform.Name)' platform (the docs page must use the SPA platform)"
         }
+        else { Add-Result EXTRA "$count redirect URI(s) on the '$($platform.Name)' platform; the docs page must use the SPA platform; run with -Force to remove them" }
     }
 
     # Security findings
-    $ig = Get-Prop (Get-Prop $app 'web') 'implicitGrantSettings'
-    if (($true -eq (Get-Prop $ig 'enableAccessTokenIssuance')) -or ($true -eq (Get-Prop $ig 'enableIdTokenIssuance'))) {
-        if ($Force -and -not $script:ReadOnly) {
-            [void](Invoke-Graph -Method PATCH -Path $path -Body @{ web = @{ implicitGrantSettings = @{ enableAccessTokenIssuance = $false; enableIdTokenIssuance = $false } } })
+    if ($app.ImplicitAccessTokens -or $app.ImplicitIdTokens) {
+        if (Test-CanChange) {
+            [void](Invoke-Graph -Method PATCH -Path $path -Body @{ web = @{ implicitGrantSettings = @{ enableAccessTokenIssuance = $false; enableIdTokenIssuance = $false } } }); $dirty = $true
             Add-Result UPDATED "'$label': implicit grant switched off"
         }
         else { Add-Result FAIL "'$label': implicit grant is ON (access or ID token issuance); the docs page uses code + PKCE; run with -Force (guide step 8)" }
     }
     else { Add-Result OK "'$label': implicit grant is off" }
-    $pw = @(ConvertTo-Array (Get-Prop $app 'passwordCredentials')).Count
-    $kc = @(ConvertTo-Array (Get-Prop $app 'keyCredentials')).Count
-    if (($pw + $kc) -gt 0) { Add-Result FAIL "'$label' has $pw secret(s) and $kc certificate(s): a browser app cannot keep one; remove them in the portal (guide step 8, Certificates and secrets)" }
+    if (($app.Secrets + $app.Certificates) -gt 0) {
+        Add-Result FAIL "'$label' has $($app.Secrets) secret(s) and $($app.Certificates) certificate(s): a browser app cannot keep one; remove them in the portal (guide step 8, Certificates and secrets)"
+    }
     else { Add-Result OK "'$label' has no secrets or certificates" }
 
     # Requested permissions
-    $haveKeys = @(Get-RraKeys (Get-Prop $app 'requiredResourceAccess'))
-    $missing = @($wantKeys | Where-Object { $haveKeys -notcontains $_ })
-    $extra = @($haveKeys | Where-Object { $wantKeys -notcontains $_ })
-    if (($missing.Count -eq 0) -and ($extra.Count -eq 0)) { Add-Result OK "'$label' requests exactly: $scopeValue, $($d.graphDelegatedPermissions -join ', ')" }
+    if ($null -eq $wantKeys) {
+        Add-Result FAIL "'$label': requested permissions not compared, and not changed: $why"
+    }
     else {
-        if ($missing.Count -gt 0) {
-            if ($script:ReadOnly) { Add-Result MISSING "'$label' does not request $($missing.Count) required permission(s) (guide step 9)" }
-            else {
-                if ($Force) { $target = $wantKeys } else { $target = @($haveKeys + $missing) }
-                [void](Invoke-Graph -Method PATCH -Path $path -Body @{ requiredResourceAccess = (ConvertTo-Rra -Keys $target) })
-                Add-Result UPDATED "'$label': added $($missing.Count) required permission(s)"
-                $haveKeys = @($target)
-                $extra = @($haveKeys | Where-Object { $wantKeys -notcontains $_ })
-            }
+        $haveKeys = @($app.Permissions)
+        $missing = @($wantKeys | Where-Object { $haveKeys -notcontains $_ })
+        $extra = @($haveKeys | Where-Object { $wantKeys -notcontains $_ })
+        if (($missing.Count -eq 0) -and ($extra.Count -eq 0)) {
+            Add-Result OK ("'{0}' requests exactly: {1}, {2}" -f $label, $scopeValue, (@($d.graphDelegatedPermissions) -join ', '))
         }
-        if ($extra.Count -gt 0) {
-            if ($Force -and -not $script:ReadOnly) {
-                [void](Invoke-Graph -Method PATCH -Path $path -Body @{ requiredResourceAccess = (ConvertTo-Rra -Keys $wantKeys) })
-                Add-Result UPDATED "'$label': removed $($extra.Count) extra permission(s)"
+        else {
+            $target = $null
+            if ($missing.Count -gt 0) {
+                if ($script:ReadOnly) { Add-Result MISSING "'$label' does not request $($missing.Count) required permission(s) (guide step 9)" }
+                else { $target = @($haveKeys + $missing); Add-Result UPDATED "'$label': added $($missing.Count) required permission(s)" }
             }
-            else { Add-Result EXTRA "'$label' requests $($extra.Count) extra permission(s) (for example the default Graph User.Read); run with -Force to remove them (guide step 9)" }
+            if ($extra.Count -gt 0) {
+                if (Test-CanChange) { $target = @($wantKeys); Add-Result UPDATED "'$label': removed $($extra.Count) extra permission(s)" }
+                else { Add-Result EXTRA "'$label' requests $($extra.Count) extra permission(s) (for example the default Graph User.Read); run with -Force to remove them (guide step 9)" }
+            }
+            if ($null -ne $target) {
+                [void](Invoke-Graph -Method PATCH -Path $path -Body @{ requiredResourceAccess = [object[]]@(ConvertTo-Rra -Keys $target) }); $dirty = $true
+            }
         }
     }
-    if (-not $script:ReadOnly) { $app = Invoke-Graph -Method GET -Path $path }
+    if ($dirty) { $app = Read-AppView (Invoke-Graph -Method GET -Path $path) $label }
     return $app
 }
 
 # ---------------------------------------------------------------------------------------------- admin consent
 
-function Get-ScopeSet {
-    param($Text)
-    return , @(([string]$Text) -split '\s+' | Where-Object { $_ -ne '' })
-}
-
 function Sync-Consent {
-    param($DocsSp, $ApiSp, $GraphSp)
+    param($DocsSp, $ApiSp, $Graph)
+    $apiResource = $null; if ($null -ne $ApiSp) { $apiResource = $ApiSp.Id }
+    $graphResource = $null; if ($null -ne $Graph) { $graphResource = $Graph.Id }
     $wants = @(
-        @{ Name = $M.api.displayName; Sp = $ApiSp; Scopes = @($M.api.scope.value) },
-        @{ Name = 'Microsoft Graph'; Sp = $GraphSp; Scopes = @($M.docs.graphDelegatedPermissions) }
+        @{ Name = $M.api.displayName; ResourceId = $apiResource; Scopes = @($M.api.scope.value) },
+        @{ Name = 'Microsoft Graph'; ResourceId = $graphResource; Scopes = @($M.docs.graphDelegatedPermissions) }
     )
     if ($null -eq $DocsSp) {
-        foreach ($w in $wants) { Add-Result MISSING "admin consent for $($w.Scopes -join ' ') on $($w.Name) (the docs service principal is missing)" }
+        foreach ($w in $wants) { Add-Result MISSING "admin consent for $($w.Scopes -join ' ') on $($w.Name) (the docs service principal is missing or could not be read)" }
         return
     }
-    $r = Invoke-Graph -Method GET -Path (Get-FilterQuery '/oauth2PermissionGrants' 'clientId' $DocsSp.id)
-    $grants = @(ConvertTo-Array (Get-Prop $r 'value'))
+    $grants = @(Read-Grants (Invoke-Graph -Method GET -Path (Get-FilterQuery '/oauth2PermissionGrants' 'clientId' $DocsSp.Id)) "admin consent for '$($M.docs.displayName)'")
     foreach ($w in $wants) {
-        if ($null -eq $w.Sp) {
-            Add-Result MISSING "admin consent for $($w.Scopes -join ' ') on $($w.Name) (its service principal is missing)"
+        $text = @($w.Scopes) -join ' '
+        if ($null -eq $w.ResourceId) {
+            Add-Result MISSING "admin consent for '$text' on $($w.Name) (its service principal is missing or could not be read)"
             continue
         }
-        $g = $grants | Where-Object { ((Get-Prop $_ 'resourceId') -eq $w.Sp.id) -and ((Get-Prop $_ 'consentType') -eq 'AllPrincipals') } | Select-Object -First 1
-        $text = $w.Scopes -join ' '
-        if ($null -eq $g) {
+        $found = @($grants | Where-Object { ($_.resourceId -eq $w.ResourceId) -and ($_.consentType -eq 'AllPrincipals') })
+        if ($found.Count -eq 0) {
             if ($script:ReadOnly) { Add-Result MISSING "admin consent for '$text' on $($w.Name) (guide step 9, Grant admin consent)" }
             else {
-                $body = [ordered]@{ clientId = $DocsSp.id; consentType = 'AllPrincipals'; resourceId = $w.Sp.id; scope = $text }
+                $body = [ordered]@{ clientId = $DocsSp.Id; consentType = 'AllPrincipals'; resourceId = $w.ResourceId; scope = $text }
                 [void](Invoke-WithRetry { Invoke-Graph -Method POST -Path '/oauth2PermissionGrants' -Body $body })
                 Add-Result CREATED "admin consent for '$text' on $($w.Name)"
             }
             continue
         }
-        $have = @(Get-ScopeSet (Get-Prop $g 'scope'))
-        $lack = @($w.Scopes | Where-Object { $have -notcontains $_ })
-        $more = @($have | Where-Object { $w.Scopes -notcontains $_ })
+        $g = $found[0]
+        $have = @($g.scopes)
+        $lack = @(@($w.Scopes) | Where-Object { $have -cnotcontains $_ })
+        $more = @($have | Where-Object { @($w.Scopes) -cnotcontains $_ })
         if (($lack.Count -eq 0) -and ($more.Count -eq 0)) { Add-Result OK "admin consent for '$text' on $($w.Name)"; continue }
+        $new = $null
         if ($lack.Count -gt 0) {
             if ($script:ReadOnly) { Add-Result MISSING "admin consent on $($w.Name) lacks: $($lack -join ' ')" }
-            else {
-                if ($Force) { $new = $text } else { $new = (@($have + $lack) -join ' ') }
-                [void](Invoke-Graph -Method PATCH -Path ('/oauth2PermissionGrants/' + $g.id) -Body @{ scope = $new })
-                Add-Result UPDATED "admin consent on $($w.Name) now includes: $($lack -join ' ')"
-                $have = @(Get-ScopeSet $new)
-                $more = @($have | Where-Object { $w.Scopes -notcontains $_ })
-            }
+            else { $new = (@($have + $lack) -join ' '); Add-Result UPDATED "admin consent on $($w.Name) now includes: $($lack -join ' ')" }
         }
         if ($more.Count -gt 0) {
-            if ($Force -and -not $script:ReadOnly) {
-                [void](Invoke-Graph -Method PATCH -Path ('/oauth2PermissionGrants/' + $g.id) -Body @{ scope = $text })
-                Add-Result UPDATED "admin consent on $($w.Name): removed extra '$($more -join ' ')'"
-            }
+            if (Test-CanChange) { $new = $text; Add-Result UPDATED "admin consent on $($w.Name): removed extra '$($more -join ' ')'" }
             else { Add-Result EXTRA "admin consent on $($w.Name) also grants: $($more -join ' '); run with -Force to remove it" }
+        }
+        if ($null -ne $new) {
+            [void](Invoke-Graph -Method PATCH -Path ('/oauth2PermissionGrants/' + $g.id) -Body @{ scope = $new })
         }
     }
 }
@@ -729,18 +1012,26 @@ function Sync-Consent {
 # ---------------------------------------------------------------------------------------------- users and role assignments
 
 function Get-InitialDomain {
-    $r = Invoke-Graph -Method GET -Path '/organization'
-    $org = @(ConvertTo-Array (Get-Prop $r 'value')) | Select-Object -First 1
-    foreach ($dom in @(ConvertTo-Array (Get-Prop $org 'verifiedDomains'))) {
-        if ($true -eq (Get-Prop $dom 'isInitial')) { return [string](Get-Prop $dom 'name') }
+    $what = 'Graph /organization'
+    $orgs = @(Read-Page (Invoke-Graph -Method GET -Path '/organization') $what)
+    if ($orgs.Count -ne 1) { throw ("{0} returned {1} organizations, expected 1; pass -ReaderUpn and -ReviewerUpn" -f $what, $orgs.Count) }
+    foreach ($dom in @(Read-Items $orgs[0] 'verifiedDomains' $what)) {
+        if (Read-Flag $dom 'isInitial' ($what + ', a domain')) { return (Read-Text $dom 'name' ($what + ', a domain')) }
     }
     throw 'could not find the tenant initial domain through Graph /organization; pass -ReaderUpn and -ReviewerUpn'
 }
 
 function Sync-Users {
     param($ApiApp, $ApiSp)
+    $apiLabel = $M.api.displayName
+
+    # Read first: the API's role assignments, then each test user. Writes come after.
+    $assignments = @()
+    if ($null -ne $ApiSp) {
+        $assignments = @(Read-Assignments (Invoke-Graph -Method GET -Path ('/servicePrincipals/' + $ApiSp.Id + '/appRoleAssignedTo')) "role assignments of '$apiLabel'")
+    }
     $domain = $null
-    $ourIds = @()   # object ids of the manifest's users that exist: anyone else assigned to the API is an extra
+    $people = New-Object System.Collections.ArrayList
     $allUsers = @($M.users)
     for ($i = 0; $i -lt $allUsers.Count; $i++) {
         $u = $allUsers[$i]
@@ -751,58 +1042,58 @@ function Sync-Users {
             $upn = $u.upnPrefix + '@' + $domain
         }
         if (-not $upn.StartsWith('txnwatch-')) { throw "refusing to touch user '$upn': the name must start with txnwatch-" }
+        $user = Get-One (Invoke-Graph -Method GET -Path (Get-FilterQuery '/users' 'userPrincipalName' $upn)) "user '$upn'"
+        $userId = $null
+        if ($null -ne $user) { $userId = Read-Id $user 'id' "user '$upn'" }
+        [void]$people.Add([pscustomobject]@{ Upn = $upn; Role = [string]$u.role; Id = $userId })
+    }
+    $ourIds = @($people | Where-Object { $null -ne $_.Id } | ForEach-Object { $_.Id })
+    $allFound = (@($people | Where-Object { $null -eq $_.Id }).Count -eq 0)
 
-        $r = Invoke-Graph -Method GET -Path (Get-FilterQuery '/users' 'userPrincipalName' $upn)
-        $user = Get-One $r "user '$upn'"
-        if ($null -eq $user) {
-            Add-Result MISSING "user '$upn' not found: create it in the portal (guide step 1); its role assignment is skipped"
+    foreach ($p in $people) {
+        if ($null -eq $p.Id) {
+            Add-Result MISSING "user '$($p.Upn)' not found: create it in the portal (guide step 1); its role assignment is skipped"
             continue
         }
-        Add-Result OK "user '$upn' exists"
-        $ourIds += [string]$user.id
-        if ($null -eq $ApiSp -or $null -eq $ApiApp) {
-            Write-Note "role assignment for '$upn' skipped: the API service principal is missing"
+        Add-Result OK "user '$($p.Upn)' exists"
+        if (($null -eq $ApiSp) -or ($null -eq $ApiApp)) {
+            Write-Note "role assignment for '$($p.Upn)' skipped: the API app or its service principal is missing or could not be read"
             continue
         }
-        $role = @(ConvertTo-Array (Get-Prop $ApiApp 'appRoles')) | Where-Object { (Get-Prop $_ 'value') -ceq $u.role } | Select-Object -First 1
-        if ($null -eq $role) {
-            Write-Note "role assignment for '$upn' skipped: role '$($u.role)' is not defined"
+        $role = @($ApiApp.Roles | Where-Object { $_.value -ceq $p.Role })
+        if ($role.Count -eq 0) {
+            Write-Note "role assignment for '$($p.Upn)' skipped: role '$($p.Role)' is not defined"
             continue
         }
-        $ar = Invoke-Graph -Method GET -Path ('/servicePrincipals/' + $ApiSp.id + '/appRoleAssignedTo')
-        $mine = @(@(ConvertTo-Array (Get-Prop $ar 'value')) | Where-Object { (Get-Prop $_ 'principalId') -eq $user.id })
-        $right = @($mine | Where-Object { (Get-Prop $_ 'appRoleId') -eq $role.id })
-        $wrong = @($mine | Where-Object { (Get-Prop $_ 'appRoleId') -ne $role.id })
-        if ($right.Count -gt 0) { Add-Result OK "'$upn' has role '$($u.role)'" }
-        elseif ($script:ReadOnly) { Add-Result MISSING "'$upn' is not assigned role '$($u.role)' (guide step 7)" }
+        $mine = @($assignments | Where-Object { $_.principalId -eq $p.Id })
+        $right = @($mine | Where-Object { $_.appRoleId -eq $role[0].id })
+        $wrong = @($mine | Where-Object { $_.appRoleId -ne $role[0].id })
+        if ($right.Count -gt 0) { Add-Result OK "'$($p.Upn)' has role '$($p.Role)'" }
+        elseif ($script:ReadOnly) { Add-Result MISSING "'$($p.Upn)' is not assigned role '$($p.Role)' (guide step 7)" }
         else {
-            $body = [ordered]@{ principalId = $user.id; resourceId = $ApiSp.id; appRoleId = $role.id }
-            [void](Invoke-WithRetry { Invoke-Graph -Method POST -Path ('/servicePrincipals/' + $ApiSp.id + '/appRoleAssignedTo') -Body $body })
-            Add-Result CREATED "'$upn' assigned role '$($u.role)'"
+            $body = [ordered]@{ principalId = $p.Id; resourceId = $ApiSp.Id; appRoleId = $role[0].id }
+            [void](Invoke-WithRetry { Invoke-Graph -Method POST -Path ('/servicePrincipals/' + $ApiSp.Id + '/appRoleAssignedTo') -Body $body })
+            Add-Result CREATED "'$($p.Upn)' assigned role '$($p.Role)'"
         }
         foreach ($x in $wrong) {
-            if ($Force -and -not $script:ReadOnly) {
-                [void](Invoke-Graph -Method DELETE -Path ('/servicePrincipals/' + $ApiSp.id + '/appRoleAssignedTo/' + $x.id))
-                Add-Result UPDATED "removed a different role assignment from '$upn'"
+            if (Test-CanChange) {
+                [void](Invoke-Graph -Method DELETE -Path ('/servicePrincipals/' + $ApiSp.Id + '/appRoleAssignedTo/' + $x.id))
+                Add-Result UPDATED "removed a different role assignment from '$($p.Upn)'"
             }
-            else { Add-Result EXTRA "'$upn' also has a different role assignment; run with -Force to remove it" }
+            else { Add-Result EXTRA "'$($p.Upn)' also has a different role assignment; run with -Force to remove it" }
         }
     }
-    # Anyone else assigned to the API: reported, never changed without -Force. Matched by object id, never by display
-    # name: a test user may be displayed as anything, and -Force must not remove its own assignment.
-    if ($null -ne $ApiSp) {
-        $ar = Invoke-Graph -Method GET -Path ('/servicePrincipals/' + $ApiSp.id + '/appRoleAssignedTo')
-        foreach ($x in @(ConvertTo-Array (Get-Prop $ar 'value'))) {
-            $who = [string](Get-Prop $x 'principalDisplayName')
-            $isOurs = ($ourIds -contains [string](Get-Prop $x 'principalId'))
-            if (-not $isOurs) {
-                if ($Force -and -not $script:ReadOnly) {
-                    [void](Invoke-Graph -Method DELETE -Path ('/servicePrincipals/' + $ApiSp.id + '/appRoleAssignedTo/' + $x.id))
-                    Add-Result UPDATED "removed role assignment of '$who'"
-                }
-                else { Add-Result EXTRA "'$who' is also assigned to the API; run with -Force to remove it" }
-            }
+
+    # Anyone else assigned to the API: matched by object id, never by display name. Removed only with -Force, and
+    # only when every test user was found: a missing one might be the same person under another name.
+    foreach ($x in @($assignments | Where-Object { $ourIds -notcontains $_.principalId })) {
+        $who = [string]$x.principalDisplayName
+        if ((Test-CanChange) -and $allFound) {
+            [void](Invoke-Graph -Method DELETE -Path ('/servicePrincipals/' + $ApiSp.Id + '/appRoleAssignedTo/' + $x.id))
+            Add-Result UPDATED "removed role assignment of '$who'"
         }
+        elseif (-not $allFound) { Add-Result EXTRA "'$who' is also assigned to the API; not removed, even with -Force, while a test user is missing" }
+        else { Add-Result EXTRA "'$who' is also assigned to the API; run with -Force to remove it" }
     }
 }
 
@@ -814,12 +1105,12 @@ function Write-UserSecretValues {
         Add-Result FAIL 'dotnet was not found on PATH, so the user-secrets were not written'
         return
     }
-    foreach ($key in $M.userSecrets) {
+    foreach ($key in @($M.userSecrets)) {
         $name = ([string]$key).Split(':')[-1]
         $value = $null
         if ($Values.ContainsKey($name)) { $value = $Values[$name] }
         if ([string]::IsNullOrEmpty($value)) {
-            Add-Result FAIL "user-secret '$key' not written: its value is unknown (the object is missing)"
+            Add-Result FAIL "user-secret '$key' not written: its value is unknown (the object is missing or could not be read)"
             continue
         }
         if (-not $script:Cmdlet.ShouldProcess("user-secrets '$($M.userSecretsId)'", "set $key")) { continue }
@@ -860,20 +1151,21 @@ $mode = 'CREATE (creates what is missing, reports the rest)'
 if ($script:ReadOnly) { $mode = 'READ-ONLY (nothing in Entra is changed)' }
 Write-Host "TxnWatch Entra setup, tenant $signedInTenant, mode: $mode" -ForegroundColor White
 if ($WhatIfPreference -and -not $Check) { Write-Note '-WhatIf runs read-only: MISSING lines are what a real run would create.' }
-if ($Force) { Write-Note '-Force is set: drifted scopes and roles are fixed and extras are removed.' }
+if ($Force) { Write-Note '-Force is set: drifted scopes and roles are fixed and extras are removed (never on an answer it could not read).' }
 
-$apiApp = $null; $apiSp = $null; $docsApp = $null; $docsSp = $null
+$graph = $null; $apiApp = $null; $apiSp = $null; $docsApp = $null; $docsSp = $null
 try {
-    $gr = Invoke-Graph -Method GET -Path (Get-FilterQuery '/servicePrincipals' 'appId' $script:GraphAppId)
-    $graphSp = Get-One $gr 'the Microsoft Graph service principal'
-    if ($null -eq $graphSp) { throw 'the Microsoft Graph service principal was not found in this tenant' }
-
-    $apiApp = Sync-ApiApp
-    $apiSp = Sync-ServicePrincipal -App $apiApp -Label $M.api.displayName -AssignmentRequired $M.api.appRoleAssignmentRequired
-    $docsApp = Sync-DocsApp -ApiApp $apiApp -GraphSp $graphSp
-    $docsSp = Sync-ServicePrincipal -App $docsApp -Label $M.docs.displayName -AssignmentRequired $false
-    Sync-Consent -DocsSp $docsSp -ApiSp $apiSp -GraphSp $graphSp
-    Sync-Users -ApiApp $apiApp -ApiSp $apiSp
+    $graph = Invoke-Step 'Microsoft Graph' { Read-GraphView }
+    $apiApp = Invoke-Step ("app registration '{0}'" -f $M.api.displayName) { Sync-ApiApp }
+    $apiSp = Invoke-Step ("service principal for '{0}'" -f $M.api.displayName) {
+        Sync-ServicePrincipal -App $apiApp -Label $M.api.displayName -AssignmentRequired ([bool]$M.api.appRoleAssignmentRequired)
+    }
+    $docsApp = Invoke-Step ("app registration '{0}'" -f $M.docs.displayName) { Sync-DocsApp -ApiApp $apiApp -Graph $graph }
+    $docsSp = Invoke-Step ("service principal for '{0}'" -f $M.docs.displayName) {
+        Sync-ServicePrincipal -App $docsApp -Label $M.docs.displayName -AssignmentRequired $false
+    }
+    [void](Invoke-Step 'admin consent' { Sync-Consent -DocsSp $docsSp -ApiSp $apiSp -Graph $graph })
+    [void](Invoke-Step 'users and role assignments' { Sync-Users -ApiApp $apiApp -ApiSp $apiSp })
 }
 catch {
     Add-Result FAIL ($_.Exception.Message -replace "`r?`n", ' | ')
@@ -881,10 +1173,11 @@ catch {
 
 Write-Host ''
 Write-Host "Tenant ID:        $signedInTenant"
-if ($null -ne $apiApp) { $apiClientId = [string]$apiApp.appId } else { $apiClientId = '' }
-if ($null -ne $docsApp) { $docsClientId = [string]$docsApp.appId } else { $docsClientId = '' }
+$apiClientId = ''; if ($null -ne $apiApp) { $apiClientId = [string]$apiApp.AppId }
+$docsClientId = ''; if ($null -ne $docsApp) { $docsClientId = [string]$docsApp.AppId }
 Write-Host "API client ID:    $apiClientId"
 Write-Host "Docs client ID:   $docsClientId"
+if ($script:ReadFailed) { Write-Note 'Some of Graph''s answers could not be read (FAIL above): the run changed nothing after the first of them.' }
 
 if ($WriteUserSecrets) {
     Write-Host ''
