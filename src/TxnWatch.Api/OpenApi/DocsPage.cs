@@ -57,6 +57,10 @@ public static class DocsPage
                 }))
             .AllowAnonymous();
 
+        // Browsers ask every page's origin for /favicon.ico. Without this, the fallback policy answers 401 and each page
+        // load logs one: noise. 204 = "no icon", anonymous, Development only like the page itself.
+        app.MapGet("/favicon.ico", () => TypedResults.NoContent()).AllowAnonymous().ExcludeFromDescription();
+
         return app;
     }
 }

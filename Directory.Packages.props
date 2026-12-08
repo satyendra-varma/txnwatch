@@ -43,6 +43,9 @@
     <PackageVersion Include="Scalar.AspNetCore" Version="3.4.3" />
     <!-- Request logging (one line per request) and the ASP.NET Core integration; the 10.x line for net10.0. -->
     <PackageVersion Include="Serilog.AspNetCore" Version="10.0.0" />
+    <!-- Validators for commands and queries (Apache-2.0), run by the API's own decorator. Not FluentValidation.AspNetCore:
+         deprecated, and the decorator does its one job (validate before the handler) in a few lines. -->
+    <PackageVersion Include="FluentValidation" Version="12.2.0" />
   </ItemGroup>
 
   <ItemGroup Label="Tests">

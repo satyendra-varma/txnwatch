@@ -21,6 +21,7 @@ public static class ProblemDetailsSetup
 
         // Order matters: the first handler that returns true wins. Anything none of them handles becomes a bare 500
         // (title only, no exception text) from the exception handler middleware.
+        services.AddExceptionHandler<ValidationExceptionHandler>();
         services.AddExceptionHandler<BadRequestExceptionHandler>();
 
         // A binding failure (malformed JSON, an unknown enum value, a bad query value) throws BadHttpRequestException

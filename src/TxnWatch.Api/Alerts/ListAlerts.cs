@@ -1,5 +1,7 @@
+using FluentValidation;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using TxnWatch.Api.Cqrs;
 using TxnWatch.Domain.Rules;
 using TxnWatch.Persistence;
@@ -49,6 +51,40 @@ public sealed record AlertSummary(
     DateTimeOffset? ClosedAt);
 
 public sealed record AlertPage(IReadOnlyList<AlertSummary> Items, int Page, int PageSize, int TotalCount);
+
+/// <summary>
+/// page 1–<see cref="MaxPage"/>; pageSize 1–<c>Alerts:MaxPageSize</c>; <c>from</c> before <c>to</c> when both are given;
+/// rule not blank and at most 64 characters (the column). Field names in errors are the query-string names.
+/// </summary>
+public sealed class ListAlertsValidator : AbstractValidator<ListAlerts>
+{
+    /// <summary>
+    /// Offset paging reads and skips every row before the page: deep pages get slow, and the offset must fit in an int.
+    /// Further back than this, narrow the window with from/to instead.
+    /// </summary>
+    public const int MaxPage = 10_000;
+
+    public const int MaxRuleLength = 64;
+
+    public ListAlertsValidator(IOptions<AlertsOptions> options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var maxPageSize = options.Value.MaxPageSize;
+
+        RuleFor(query => query.Status).IsInEnum().WithMessage("The status must be Open, Closed or All.");
+        RuleFor(query => query.Page).InclusiveBetween(1, MaxPage)
+            .WithMessage($"The page must be between 1 and {MaxPage}; to go further back, narrow from/to instead.");
+        RuleFor(query => query.PageSize).InclusiveBetween(1, maxPageSize)
+            .WithMessage($"The page size must be between 1 and {maxPageSize}.");
+        RuleFor(query => query.Rule)
+            .Must(rule => rule is null || (!string.IsNullOrWhiteSpace(rule) && rule.Length <= MaxRuleLength))
+            .WithMessage($"The rule must not be blank, and at most {MaxRuleLength} characters.");
+        RuleFor(query => query.To)
+            .Must((query, to) => to!.Value > query.From!.Value)
+            .When(query => query.From.HasValue && query.To.HasValue)
+            .WithMessage("'to' must be later than 'from' (from is inclusive, to exclusive).");
+    }
+}
 
 /// <summary>
 /// LINQ only, nothing PostgreSQL-specific: the same query runs on SQLite (the unit tests, and M5). Ordered by
