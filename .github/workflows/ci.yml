@@ -42,3 +42,35 @@ jobs:
 
       - name: Test (unit + Testcontainers integration)
         run: dotnet test --solution TxnWatch.slnx --no-build --configuration Release
+
+  # The scripts' users run them in Windows PowerShell 5.1, where most of M4's script bugs came from, and the ubuntu job
+  # has only pwsh 7. This job runs the script tests (trait Category=Scripts) under 5.1 and nothing else: no
+  # integration tests, no Docker. TXNWATCH_SCRIPT_HOSTS makes 5.1 the only host, and a missing 5.1 fails the run
+  # instead of skipping it.
+  script-tests-windows-powershell:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      TXNWATCH_SCRIPT_HOSTS: powershell
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up .NET (version from global.json, same as local builds)
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      - name: Windows PowerShell version
+        shell: powershell
+        run: $PSVersionTable.PSVersion.ToString()
+
+      - name: Restore
+        run: dotnet restore tests/TxnWatch.UnitTests/TxnWatch.UnitTests.csproj
+
+      - name: Build
+        run: dotnet build tests/TxnWatch.UnitTests/TxnWatch.UnitTests.csproj --no-restore --configuration Release
+
+      - name: Script tests under Windows PowerShell 5.1
+        run: dotnet test --project tests/TxnWatch.UnitTests/TxnWatch.UnitTests.csproj --no-build --configuration Release --filter-trait "Category=Scripts"

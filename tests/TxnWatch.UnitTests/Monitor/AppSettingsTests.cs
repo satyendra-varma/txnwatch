@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Configuration;
 using TxnWatch.Generator.Configuration;
 using TxnWatch.Monitor.Configuration;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.UnitTests.Monitor;
 

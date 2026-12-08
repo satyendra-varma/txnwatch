@@ -3,7 +3,7 @@ using Polly;
 using Polly.Registry;
 using TxnWatch.Domain;
 using TxnWatch.Domain.Rules;
-using TxnWatch.Monitor.Persistence;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.Monitor.Processing;
 
@@ -43,7 +43,7 @@ internal sealed record ProcessResult(ProcessOutcome Outcome, IReadOnlyList<Alert
 /// primary key: the second INSERT waits for the first transaction, then sees the conflict.
 /// </summary>
 internal sealed class TransactionProcessor(
-    IDbContextFactory<MonitorDbContext> contextFactory,
+    IDbContextFactory<TxnWatchDbContext> contextFactory,
     AmlRuleEngine engine,
     ResiliencePipelineProvider<string> pipelines,
     TimeProvider time)

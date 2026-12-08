@@ -30,10 +30,40 @@ public static partial class AccountIdMasking
         return accountId.Length <= 4 ? Mask : Mask + accountId[^4..];
     }
 
-    /// <summary>The safety net: every account-id-shaped substring of free text, masked.</summary>
+    /// <summary>What a JWT-shaped substring becomes. A bearer token in a log is a credential anyone with log access can use.</summary>
+    public const string JwtRedacted = "[jwt redacted]";
+
+    /// <summary>What an email-shaped substring becomes: an email address identifies a person.</summary>
+    public const string EmailRedacted = "[email redacted]";
+
+    /// <summary>
+    /// A JWT: base64url header and payload that both start <c>eyJ</c> (<c>{"</c>), then a signature that may be empty
+    /// (<c>alg: none</c>).
+    /// </summary>
+    public const string JwtPattern = @"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*";
+
+    public const string EmailPattern = @"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
+
+    /// <summary>
+    /// The safety net for free text, in every app: JWT-shaped substrings → <see cref="JwtRedacted"/>, email-shaped ones →
+    /// <see cref="EmailRedacted"/>, account-id-shaped ones → <c>****</c> + the last 4. Returns the same instance when
+    /// nothing matched. Names can't be pattern-matched; the API keeps them out of logs by design instead.
+    /// </summary>
     public static string MaskText(string text)
     {
         ArgumentNullException.ThrowIfNull(text);
+
+        // Cheap checks first: almost no log text holds a token or an address.
+        if (text.Contains("eyJ", StringComparison.Ordinal))
+        {
+            text = JwtRegex().Replace(text, JwtRedacted);
+        }
+
+        if (text.Contains('@', StringComparison.Ordinal))
+        {
+            text = EmailRegex().Replace(text, EmailRedacted);
+        }
+
         return AccountIdRegex().Replace(text, static match => MaskValue(match.Value));
     }
 
@@ -106,6 +136,13 @@ public static partial class AccountIdMasking
 
     [GeneratedRegex(Pattern, RegexOptions.CultureInvariant)]
     private static partial Regex AccountIdRegex();
+
+    [GeneratedRegex(JwtPattern, RegexOptions.CultureInvariant)]
+    private static partial Regex JwtRegex();
+
+    // NonBacktracking: linear time whatever the input, so a long exception text can't make masking slow.
+    [GeneratedRegex(EmailPattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking)]
+    private static partial Regex EmailRegex();
 }
 
 /// <summary>

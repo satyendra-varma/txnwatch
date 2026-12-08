@@ -22,3 +22,13 @@ public enum AlertStatus
     Open,
     Closed,
 }
+
+/// <summary>What the reviewer decided when closing an alert. Stored by name, like <see cref="AlertStatus"/>.</summary>
+public enum AlertOutcome
+{
+    /// <summary>Looked into and found to be legitimate activity: nothing to report.</summary>
+    FalsePositive,
+
+    /// <summary>Suspicious enough to hand on (a case, a suspicious transaction report): the alert's own work is done.</summary>
+    Escalated,
+}

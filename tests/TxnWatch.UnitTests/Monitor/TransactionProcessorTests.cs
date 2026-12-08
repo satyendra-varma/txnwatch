@@ -1,5 +1,6 @@
 using TxnWatch.Domain;
 using TxnWatch.Monitor.Processing;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.UnitTests.Monitor;
 

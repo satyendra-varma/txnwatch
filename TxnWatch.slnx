@@ -1,11 +1,13 @@
 <Solution>
   <Folder Name="/src/">
+    <Project Path="src/TxnWatch.Api/TxnWatch.Api.csproj" />
     <Project Path="src/TxnWatch.Contracts/TxnWatch.Contracts.csproj" />
     <Project Path="src/TxnWatch.Domain/TxnWatch.Domain.csproj" />
     <Project Path="src/TxnWatch.Generator/TxnWatch.Generator.csproj" />
     <Project Path="src/TxnWatch.Kafka/TxnWatch.Kafka.csproj" />
     <Project Path="src/TxnWatch.Monitor/TxnWatch.Monitor.csproj" />
     <Project Path="src/TxnWatch.Observability/TxnWatch.Observability.csproj" />
+    <Project Path="src/TxnWatch.Persistence/TxnWatch.Persistence.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/TxnWatch.IntegrationTests/TxnWatch.IntegrationTests.csproj" />

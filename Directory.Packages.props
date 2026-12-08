@@ -25,11 +25,35 @@
     <PackageVersion Include="Serilog" Version="4.4.2" />
     <PackageVersion Include="Serilog.Sinks.Splunk" Version="5.2.0" />
     <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="10.0.15" />
+    <!-- M4: TxnWatch.Persistence (a class library, no host) reads the connection string and validates it itself. -->
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Json" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Options" Version="10.0.15" />
+  </ItemGroup>
+
+  <ItemGroup Label="API (M4)">
+    <!-- ASP.NET Core packages stay on 10.0.x for net10.0 (11.0.0 exists and targets net11.0 only). -->
+    <PackageVersion Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.15" />
+    <!-- Pinned explicitly, above JwtBearer's minimum (8.19.2): token-validation security fixes land in IdentityModel. -->
+    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.25.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.25.0" />
+    <!-- The OpenAPI document (Development only). 10.0.x uses Microsoft.OpenApi 2.x, not the 3.x of .NET 11 samples. -->
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+    <!-- The docs page with the Authorize button (MIT). Swagger UI is the fallback if its PKCE flow fails (gate G2). -->
+    <PackageVersion Include="Scalar.AspNetCore" Version="3.4.3" />
+    <!-- Request logging (one line per request) and the ASP.NET Core integration; the 10.x line for net10.0. -->
+    <PackageVersion Include="Serilog.AspNetCore" Version="10.0.0" />
+    <!-- Validators for commands and queries (Apache-2.0), run by the API's own decorator. Not FluentValidation.AspNetCore:
+         deprecated, and the decorator does its one job (validate before the handler) in a few lines. -->
+    <PackageVersion Include="FluentValidation" Version="12.2.0" />
   </ItemGroup>
 
   <ItemGroup Label="Tests">
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="Testcontainers.Kafka" Version="4.17.0" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <!-- M4: the API's handler tests run on SQLite in memory (fast, no Docker, and M5's provider). -->
+    <PackageVersion Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.15" />
   </ItemGroup>
 </Project>

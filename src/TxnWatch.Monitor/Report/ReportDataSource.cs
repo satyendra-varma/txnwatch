@@ -6,8 +6,8 @@ using Microsoft.Extensions.Options;
 using TxnWatch.Contracts;
 using TxnWatch.Kafka;
 using TxnWatch.Monitor.Configuration;
-using TxnWatch.Monitor.Persistence;
 using TxnWatch.Monitor.Processing;
+using TxnWatch.Persistence;
 
 namespace TxnWatch.Monitor.Report;
 
@@ -39,7 +39,7 @@ internal sealed class ReportSourceException : Exception
 /// <item>Transactions and alerts from PostgreSQL.</item>
 /// </list>
 /// </summary>
-internal sealed class ReportDataSource(IOptions<MonitorOptions> options, IDbContextFactory<MonitorDbContext> contextFactory)
+internal sealed class ReportDataSource(IOptions<MonitorOptions> options, IDbContextFactory<TxnWatchDbContext> contextFactory)
 {
     private static readonly TimeSpan KafkaTimeout = TimeSpan.FromSeconds(10);
 

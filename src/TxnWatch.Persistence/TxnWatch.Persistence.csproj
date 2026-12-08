@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The database model both apps share: TxnWatchDbContext, the row classes, the naming convention, the design-time
+       factory and the migrations. The Monitor owns the schema (only its DatabaseInitializer applies migrations); the
+       API reads and closes alerts through the same model and never migrates. No Kafka, no hosting, no Polly. -->
+  <PropertyGroup>
+    <RootNamespace>TxnWatch.Persistence</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\TxnWatch.Domain\TxnWatch.Domain.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.EntityFrameworkCore" />
+    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
+    <!-- The shared ConnectionStrings:TxnWatch options (AddTxnWatchDatabaseOptions) and the design-time factory's configuration. -->
+    <PackageReference Include="Microsoft.Extensions.Configuration.Json" />
+    <PackageReference Include="Microsoft.Extensions.Configuration.EnvironmentVariables" />
+    <PackageReference Include="Microsoft.Extensions.Options" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="TxnWatch.UnitTests" />
+    <InternalsVisibleTo Include="TxnWatch.IntegrationTests" />
+  </ItemGroup>
+</Project>

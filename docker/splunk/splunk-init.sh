@@ -15,8 +15,13 @@ TOKEN_NAME="txnwatch"
 INDEX="txnwatch"
 HEC_APP="splunk_httpinput"   # where Splunk keeps HEC tokens (Settings > Data inputs > HTTP Event Collector)
 
-: "${SPLUNK_PASSWORD:?SPLUNK_PASSWORD is not set: copy .env.example to .env}"
-: "${SPLUNK_HEC_TOKEN:?SPLUNK_HEC_TOKEN is not set: copy .env.example to .env}"
+: "${SPLUNK_PASSWORD:?SPLUNK_PASSWORD is empty: set your own in .env (README, Start it)}"
+: "${SPLUNK_HEC_TOKEN:?SPLUNK_HEC_TOKEN is empty: set a new GUID in .env (README, Start it)}"
+# Never the value in a message: only whether it has the right shape.
+if ! [[ "$SPLUNK_HEC_TOKEN" =~ ^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$ ]]; then
+  echo "ERROR: SPLUNK_HEC_TOKEN in .env is not a GUID: make one with [guid]::NewGuid() (README, Start it)." >&2
+  exit 1
+fi
 
 # A value inside double quotes in a curl config file: escape backslashes and quotes.
 quote() { local v="${1//\\/\\\\}"; printf '"%s"' "${v//\"/\\\"}"; }

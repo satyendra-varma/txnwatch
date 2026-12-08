@@ -1,0 +1,285 @@
+{
+  "$comment": "A tenant set up exactly as docs/entra/setup-by-hand.md says (the setup the first real -Check misread, 2026-12-07), in the shapes Microsoft Graph v1.0 returns through 'az rest': lists present even when empty, one-item lists, null token version on the docs app, a consent scope with a leading space. Every id is fake (f0000000-…); only Microsoft Graph's appId 00000003-0000-0000-c000-000000000000 is real, a constant that is the same in every tenant. SetupEntraScriptTests derives its drifted and unreadable tenants from this one.",
+  "account": {
+    "environmentName": "AzureCloud",
+    "homeTenantId": "f0000000-0000-4000-8000-000000000001",
+    "id": "f0000000-0000-4000-8000-000000000001",
+    "isDefault": true,
+    "managedByTenants": [],
+    "name": "N/A(tenant level account)",
+    "state": "Enabled",
+    "tenantDefaultDomain": "contoso.onmicrosoft.com",
+    "tenantDisplayName": "Contoso (fake)",
+    "tenantId": "f0000000-0000-4000-8000-000000000001",
+    "user": { "name": "admin@contoso.onmicrosoft.com", "type": "user" }
+  },
+  "organization": [
+    {
+      "id": "f0000000-0000-4000-8000-000000000001",
+      "displayName": "Contoso (fake)",
+      "verifiedDomains": [
+        { "capabilities": "Email, OfficeCommunicationsOnline", "isDefault": true, "isInitial": true, "name": "contoso.onmicrosoft.com", "type": "Managed" }
+      ]
+    }
+  ],
+  "applications": [
+    {
+      "id": "f0000000-0000-4000-8000-000000000101",
+      "appId": "f0000000-0000-4000-8000-000000000102",
+      "displayName": "TxnWatch API",
+      "createdDateTime": "2026-12-07T18:02:11Z",
+      "publisherDomain": "contoso.onmicrosoft.com",
+      "signInAudience": "AzureADMyOrg",
+      "identifierUris": [ "api://f0000000-0000-4000-8000-000000000102" ],
+      "isFallbackPublicClient": null,
+      "tags": [],
+      "api": {
+        "acceptMappedClaims": null,
+        "knownClientApplications": [],
+        "requestedAccessTokenVersion": 2,
+        "oauth2PermissionScopes": [
+          {
+            "adminConsentDescription": "Lets the signed-in user call the TxnWatch alerts API. What they may do there depends on their app role.",
+            "adminConsentDisplayName": "Access TxnWatch alerts",
+            "id": "f0000000-0000-4000-8000-000000000111",
+            "isEnabled": true,
+            "type": "Admin",
+            "userConsentDescription": null,
+            "userConsentDisplayName": null,
+            "value": "Alerts.Access"
+          }
+        ],
+        "preAuthorizedApplications": []
+      },
+      "appRoles": [
+        {
+          "allowedMemberTypes": [ "User" ],
+          "description": "List and view AML alerts",
+          "displayName": "Alerts reader",
+          "id": "f0000000-0000-4000-8000-000000000121",
+          "isEnabled": true,
+          "origin": "Application",
+          "value": "Alerts.Reader"
+        },
+        {
+          "allowedMemberTypes": [ "User" ],
+          "description": "List, view and close AML alerts",
+          "displayName": "Alerts reviewer",
+          "id": "f0000000-0000-4000-8000-000000000122",
+          "isEnabled": true,
+          "origin": "Application",
+          "value": "Alerts.Reviewer"
+        }
+      ],
+      "keyCredentials": [],
+      "passwordCredentials": [],
+      "requiredResourceAccess": [],
+      "publicClient": { "redirectUris": [] },
+      "spa": { "redirectUris": [] },
+      "web": {
+        "homePageUrl": null,
+        "logoutUrl": null,
+        "redirectUris": [],
+        "implicitGrantSettings": { "enableAccessTokenIssuance": false, "enableIdTokenIssuance": false },
+        "redirectUriSettings": []
+      }
+    },
+    {
+      "id": "f0000000-0000-4000-8000-000000000201",
+      "appId": "f0000000-0000-4000-8000-000000000202",
+      "displayName": "TxnWatch API Docs",
+      "createdDateTime": "2026-12-07T18:09:40Z",
+      "publisherDomain": "contoso.onmicrosoft.com",
+      "signInAudience": "AzureADMyOrg",
+      "identifierUris": [],
+      "isFallbackPublicClient": null,
+      "tags": [],
+      "api": {
+        "acceptMappedClaims": null,
+        "knownClientApplications": [],
+        "requestedAccessTokenVersion": null,
+        "oauth2PermissionScopes": [],
+        "preAuthorizedApplications": []
+      },
+      "appRoles": [],
+      "keyCredentials": [],
+      "passwordCredentials": [],
+      "requiredResourceAccess": [
+        {
+          "resourceAppId": "f0000000-0000-4000-8000-000000000102",
+          "resourceAccess": [ { "id": "f0000000-0000-4000-8000-000000000111", "type": "Scope" } ]
+        },
+        {
+          "resourceAppId": "00000003-0000-0000-c000-000000000000",
+          "resourceAccess": [
+            { "id": "f0000000-0000-4000-8000-000000000311", "type": "Scope" },
+            { "id": "f0000000-0000-4000-8000-000000000312", "type": "Scope" }
+          ]
+        }
+      ],
+      "publicClient": { "redirectUris": [] },
+      "spa": { "redirectUris": [ "https://localhost:7243/scalar/v1" ] },
+      "web": {
+        "homePageUrl": null,
+        "logoutUrl": null,
+        "redirectUris": [],
+        "implicitGrantSettings": { "enableAccessTokenIssuance": false, "enableIdTokenIssuance": false },
+        "redirectUriSettings": []
+      }
+    }
+  ],
+  "servicePrincipals": [
+    {
+      "id": "f0000000-0000-4000-8000-000000000301",
+      "appId": "00000003-0000-0000-c000-000000000000",
+      "displayName": "Microsoft Graph",
+      "appRoleAssignmentRequired": false,
+      "servicePrincipalType": "Application",
+      "oauth2PermissionScopes": [
+        {
+          "adminConsentDescription": "Allows the app to read your users' primary email address",
+          "adminConsentDisplayName": "View users' email address",
+          "id": "f0000000-0000-4000-8000-000000000314",
+          "isEnabled": true,
+          "type": "User",
+          "userConsentDescription": "Allows the app to read your primary email address",
+          "userConsentDisplayName": "View your email address",
+          "value": "email"
+        },
+        {
+          "adminConsentDescription": "Allows users to sign in to the app with their work or school accounts and allows the app to see basic user profile information.",
+          "adminConsentDisplayName": "Sign users in",
+          "id": "f0000000-0000-4000-8000-000000000311",
+          "isEnabled": true,
+          "type": "User",
+          "userConsentDescription": "Allows you to sign in to the app with your work or school account and allows the app to read your basic profile information.",
+          "userConsentDisplayName": "Sign in as you",
+          "value": "openid"
+        },
+        {
+          "adminConsentDescription": "Allows the app to see your users' basic profile (e.g., name, picture, user name, email address)",
+          "adminConsentDisplayName": "View users' basic profile",
+          "id": "f0000000-0000-4000-8000-000000000312",
+          "isEnabled": true,
+          "type": "User",
+          "userConsentDescription": "Allows the app to see your basic profile (e.g., name, picture, user name, email address)",
+          "userConsentDisplayName": "View your basic profile",
+          "value": "profile"
+        },
+        {
+          "adminConsentDescription": "Allows users to sign-in to the app, and allows the app to read the profile of signed-in users. It also allows the app to read basic company information of signed-in users.",
+          "adminConsentDisplayName": "Sign in and read user profile",
+          "id": "f0000000-0000-4000-8000-000000000313",
+          "isEnabled": true,
+          "type": "User",
+          "userConsentDescription": "Allows you to sign in to the app with your organizational account and let the app read your profile. It also allows the app to read basic company information.",
+          "userConsentDisplayName": "Sign you in and read your profile",
+          "value": "User.Read"
+        }
+      ]
+    },
+    {
+      "id": "f0000000-0000-4000-8000-000000000103",
+      "appId": "f0000000-0000-4000-8000-000000000102",
+      "displayName": "TxnWatch API",
+      "appRoleAssignmentRequired": true,
+      "servicePrincipalType": "Application",
+      "oauth2PermissionScopes": [],
+      "appRoles": []
+    },
+    {
+      "id": "f0000000-0000-4000-8000-000000000203",
+      "appId": "f0000000-0000-4000-8000-000000000202",
+      "displayName": "TxnWatch API Docs",
+      "appRoleAssignmentRequired": false,
+      "servicePrincipalType": "Application",
+      "oauth2PermissionScopes": [],
+      "appRoles": []
+    }
+  ],
+  "oauth2PermissionGrants": [
+    {
+      "clientId": "f0000000-0000-4000-8000-000000000203",
+      "consentType": "AllPrincipals",
+      "id": "fake-grant-docs-to-api",
+      "principalId": null,
+      "resourceId": "f0000000-0000-4000-8000-000000000103",
+      "scope": "Alerts.Access"
+    },
+    {
+      "clientId": "f0000000-0000-4000-8000-000000000203",
+      "consentType": "AllPrincipals",
+      "id": "fake-grant-docs-to-graph",
+      "principalId": null,
+      "resourceId": "f0000000-0000-4000-8000-000000000301",
+      "scope": " openid profile"
+    }
+  ],
+  "users": [
+    {
+      "businessPhones": [],
+      "displayName": "TxnWatch Reader",
+      "givenName": null,
+      "jobTitle": null,
+      "mail": null,
+      "mobilePhone": null,
+      "officeLocation": null,
+      "preferredLanguage": null,
+      "surname": null,
+      "userPrincipalName": "txnwatch-reader@contoso.onmicrosoft.com",
+      "id": "f0000000-0000-4000-8000-000000000401"
+    },
+    {
+      "businessPhones": [],
+      "displayName": "TxnWatch Reviewer",
+      "givenName": null,
+      "jobTitle": null,
+      "mail": null,
+      "mobilePhone": null,
+      "officeLocation": null,
+      "preferredLanguage": null,
+      "surname": null,
+      "userPrincipalName": "txnwatch-reviewer@contoso.onmicrosoft.com",
+      "id": "f0000000-0000-4000-8000-000000000402"
+    },
+    {
+      "businessPhones": [],
+      "displayName": "Tenant Admin",
+      "givenName": null,
+      "jobTitle": null,
+      "mail": null,
+      "mobilePhone": null,
+      "officeLocation": null,
+      "preferredLanguage": null,
+      "surname": null,
+      "userPrincipalName": "admin@contoso.onmicrosoft.com",
+      "id": "f0000000-0000-4000-8000-000000000403"
+    }
+  ],
+  "appRoleAssignedTo": {
+    "f0000000-0000-4000-8000-000000000103": [
+      {
+        "id": "fake-assignment-reader",
+        "appRoleId": "f0000000-0000-4000-8000-000000000121",
+        "createdDateTime": "2026-12-07T18:06:52Z",
+        "deletedDateTime": null,
+        "principalDisplayName": "TxnWatch Reader",
+        "principalId": "f0000000-0000-4000-8000-000000000401",
+        "principalType": "User",
+        "resourceDisplayName": "TxnWatch API",
+        "resourceId": "f0000000-0000-4000-8000-000000000103"
+      },
+      {
+        "id": "fake-assignment-reviewer",
+        "appRoleId": "f0000000-0000-4000-8000-000000000122",
+        "createdDateTime": "2026-12-07T18:07:15Z",
+        "deletedDateTime": null,
+        "principalDisplayName": "TxnWatch Reviewer",
+        "principalId": "f0000000-0000-4000-8000-000000000402",
+        "principalType": "User",
+        "resourceDisplayName": "TxnWatch API",
+        "resourceId": "f0000000-0000-4000-8000-000000000103"
+      }
+    ]
+  }
+}
