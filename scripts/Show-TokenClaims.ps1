@@ -3,7 +3,7 @@
 Shows the claims of an access token on the clipboard, and what TxnWatch.Api will make of them. Never prints the token.
 
 .DESCRIPTION
-Decodes the token locally: nothing is sent anywhere (jwt.ms, the decoder the plan first named, is gone). The token is
+Decodes the token locally: nothing is sent anywhere (jwt.ms, the decoder many Microsoft pages link to, is gone). The token is
 read from the clipboard, so it never appears in a command line or in PowerShell's history; -Path reads it from a file
 instead.
 

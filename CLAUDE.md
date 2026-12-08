@@ -104,7 +104,7 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \## Status (2026-12-07)
 
-\- M1, M2 and M3 are merged to main. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is on branch `m4-entra`: commits 0–7, not pushed, not merged; sub-agent C's final check and its commit 8 are next. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,705 tests (635 methods); 5 skip without Splunk or real tokens. Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
+\- M1, M2 and M3 are merged to main. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is done on branch `m4-entra`: commits 0–8, not pushed, not merged. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,705 tests (635 methods); 5 skip without Splunk or real tokens. Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
 
 \- Entra (your directory): app registrations `TxnWatch API` and `TxnWatch API Docs`, users `txnwatch-reader` (Alerts.Reader) and `txnwatch-reviewer` (Alerts.Reviewer); `Setup-Entra.ps1 -Check` exit 0 (25 OK) on 2026-12-07. "Assignment required" is on the API's enterprise app only (G4: it refuses unassigned non-admins at sign-in; Global Administrators are exempt and get 403 from the API).
 

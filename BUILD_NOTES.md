@@ -2099,8 +2099,7 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
 
 ### What the API tests found (sub-agent B, commit 6)
 - **Two bugs, fixed:** the request-logging order (above), and `SplunkSearchLink`'s trace-id check, which ended in
-  `$`. `$` also matches before a trailing newline, so "32 hex digits + `
-`" reached the Splunk search string; it
+  `$`. `$` also matches before a trailing newline, so "32 hex digits + `\n`" reached the Splunk search string; it
   ends in `\z` now.
 - **Unmatched URLs are 401 anonymous, 404 with a token.** The fallback policy also covers a request that matched no
   endpoint, so an anonymous caller can't probe which paths exist. **Deviation from the plan:** it expected
@@ -2395,6 +2394,7 @@ mine:
 | "Assignment required" (user, gate G4) | the Global Administrator, unassigned: a token without `roles`, then 403 problem+json from the API; `txnwatch-reader`, unassigned for the test: AADSTS50105 at sign-in ([entry](#assignment-required)) |
 | Migration `AddAlertReview` | `\d alerts`: the six review columns, `ck_alerts_review_fields`, `ix_alerts_status_created_at`; the API logs `Database schema ready: 3 migrations applied, latest 20261207172339_AddAlertReview` |
 | The final build, anonymous (port 7244, Development, beside the user's own API on 7243) | `/health/live` and `/health/ready` → 200 `Healthy`, not request-logged; `GET /alerts`, `GET /alerts/{id}`, an unknown path and a `POST …/close` with a bad body → 401 problem+json with `WWW-Authenticate: Bearer` and a `traceId`; `/favicon.ico` → 204; the docs page and the OpenAPI document → 200; request lines at Information |
+| Final check (sub-agent C, fresh, changed nothing) | its own build and test run: the same 1,705 / 1,700 / 5 skipped, 0 warnings; its API on port 7245 answered as above; `-Check` without a login → exit 2; no `Migrate` in the API; no token, email or test name in its logs; the user-secrets' Entra ids in no tracked file or commit; every per-class count matches the source; no broken anchors. No must-fix gaps. Fixed in commit 8: the guide's check step ran `dotnet user-secrets list`, which also prints M3's HEC token (now filtered to `Entra:`); the README said only the probes answer without a token (in Development the docs page does too); the user-facing guide and script referred to "the plan"; a broken code span here |
 | **Not checked on this machine** | a reviewer's close with a real token (200, then 409) and `RealEntraTokenTests`: both need the user's tokens; the API's events in Splunk (Splunk wasn't running: plan verification 5 skipped) |
 | `dotnet test` | 1,705 cases: 1,700 passed, 5 skipped (the 2 Splunk e2e tests and the 3 real-token tests), 0 warnings; unit 1,522 in about 16 s, integration 183 in about 2¼ minutes |
 

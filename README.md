@@ -544,7 +544,7 @@ dotnet run --project src/TxnWatch.Api
 ```
 
 It starts on `https://localhost:7243` and logs the database schema it found. Without a token, only the health probes
-answer:
+answer (and, in Development, the docs page and its OpenAPI document):
 
 ```powershell
 Invoke-RestMethod https://localhost:7243/health/ready

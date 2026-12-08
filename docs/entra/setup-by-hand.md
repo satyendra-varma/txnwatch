@@ -290,8 +290,13 @@ The three keys are `Entra:TenantId`, `Entra:ApiClientId` and `Entra:DocsClientId
 *In your JWT world:* the signing-key secret in your config. Here the IDs aren't secrets, but they stay out of the
 repo; the API reads them at startup and refuses to start with placeholders.
 
-**Check your work:** `-Check` exits 0 with all lines `OK`, and `dotnet user-secrets list --id txnwatch-dev` shows the
-three `Entra:` keys.
+**Check your work:** `-Check` exits 0 with all lines `OK`, and this shows the three `Entra:` keys:
+
+```powershell
+dotnet user-secrets list --id txnwatch-dev | Select-String '^Entra:'
+```
+
+(Filtered on purpose: the same store holds M3's Splunk HEC token, which a plain `list` prints.)
 
 ---
 
@@ -369,7 +374,8 @@ roles, `oid`, expiry, `name`. `-ClearClipboard` overwrites the clipboard after r
 is on (Win+V), it keeps its own copy: **Win+V > Clear all** removes it. The signature is not checked there: only the
 API can check it, against Entra's published keys.
 
-(The plan named jwt.ms, which is no longer running. https://jwt.io also decodes tokens in the browser. If you use it,
+(jwt.ms, the decoder many Microsoft pages link to, is no longer running. https://jwt.io also decodes tokens in the
+browser. If you use it,
 paste only a test user's token, and remember that the page, not you, decides where the text goes.)
 
 Look for these claims:
