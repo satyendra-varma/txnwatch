@@ -27,20 +27,23 @@ try
     SplunkLogging.LogDecision(app.Services.GetRequiredService<ILoggerFactory>().CreateLogger("TxnWatch.Observability"), app.Services.GetRequiredService<SplunkSinkSettings>());
 
     // The pipeline, outermost first. BUILD_NOTES "How one request flows through the API" walks through it.
-    // 1. Exceptions → Problem Details: a binding failure or a validation failure becomes a 400 naming the field;
-    //    anything else a bare 500 (no exception text).
-    app.UseExceptionHandler();
-
-    // 2. A body-less 401, 403, 404 or 405 gets a Problem Details body.
-    app.UseStatusCodePages();
-
-    // 3. One log line per request with its final status: method, path (no query string), status, elapsed, UserOid.
+    // 1. One log line per request with the status the client got: method, path (no query string), status, elapsed,
+    //    UserOid. Outermost, so it sees the response after the exception handler has turned an exception into a 400 or
+    //    a 500. Inside the handler it saw the exception itself and logged every 400 as "responded 500" at Error, with
+    //    the exception's text (which can quote the bad input).
     app.UseSerilogRequestLogging(options =>
     {
         options.Logger = app.Services.GetRequiredService<Serilog.ILogger>();
         options.GetLevel = RequestLogging.GetLevel;
         options.EnrichDiagnosticContext = RequestLogging.Enrich;
     });
+
+    // 2. Exceptions → Problem Details: a binding failure or a validation failure becomes a 400 naming the field;
+    //    anything else a bare 500 (no exception text), logged once at Error by this middleware with its stack trace.
+    app.UseExceptionHandler();
+
+    // 3. A body-less 401, 403, 404 or 405 gets a Problem Details body.
+    app.UseStatusCodePages();
 
     // 4. Routing picks the endpoint, so authorization knows its policy (or that it allows anonymous calls).
     app.UseRouting();

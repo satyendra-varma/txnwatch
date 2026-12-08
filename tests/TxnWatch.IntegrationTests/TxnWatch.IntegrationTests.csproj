@@ -4,6 +4,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- M4: the API under test (WebApplicationFactory). Its appsettings.json and the Monitor's are different files: each host
+         reads its own from its own content root (see ApiFactory), never from this project's output folder. -->
+    <ProjectReference Include="..\..\src\TxnWatch.Api\TxnWatch.Api.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Domain\TxnWatch.Domain.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Contracts\TxnWatch.Contracts.csproj" />
     <ProjectReference Include="..\..\src\TxnWatch.Kafka\TxnWatch.Kafka.csproj" />
@@ -17,6 +20,8 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="Testcontainers.Kafka" />
     <PackageReference Include="Testcontainers.PostgreSql" />
+    <!-- M4: WebApplicationFactory<Program> hosts TxnWatch.Api in-process (fake Entra, real PostgreSQL). -->
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
   </ItemGroup>
 
   <ItemGroup>

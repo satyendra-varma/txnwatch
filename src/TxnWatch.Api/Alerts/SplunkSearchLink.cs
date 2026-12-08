@@ -39,6 +39,7 @@ public static partial class SplunkSearchLink
         return new Uri($"{splunkWebUrl.TrimEnd('/')}/en-US/app/{App}/search?q={Uri.EscapeDataString(search)}&earliest={earliest}&latest=now");
     }
 
-    [GeneratedRegex("^[0-9a-f]{32}$", RegexOptions.CultureInvariant)]
+    // \z, not $: $ also matches before a trailing newline, which would let "<32 hex> plus a newline" into the search string.
+    [GeneratedRegex(@"^[0-9a-f]{32}\z", RegexOptions.CultureInvariant)]
     private static partial Regex TraceIdFormat();
 }
