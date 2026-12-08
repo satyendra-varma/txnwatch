@@ -52,11 +52,34 @@ internal static class SetupEntraRuns
 
     /// <summary>
     /// The PowerShells on this machine: Windows PowerShell 5.1 (the one the first real run used) and PowerShell 7 if it
-    /// is on PATH. CI (ubuntu) has only pwsh.
+    /// is on PATH. CI's ubuntu job has only pwsh.
+    /// TXNWATCH_SCRIPT_HOSTS (comma-separated: powershell, pwsh) names the hosts instead, and one that isn't installed
+    /// fails the run rather than skipping its tests. CI's windows-latest job sets it to powershell.
     /// </summary>
     public static TheoryData<string> Hosts()
     {
         var hosts = new TheoryData<string>();
+        var named = Environment.GetEnvironmentVariable("TXNWATCH_SCRIPT_HOSTS");
+        if (!string.IsNullOrWhiteSpace(named))
+        {
+            foreach (var host in named.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (host is not (WindowsPowerShell or PowerShell7))
+                {
+                    throw new InvalidOperationException($"TXNWATCH_SCRIPT_HOSTS: '{host}' is neither {WindowsPowerShell} nor {PowerShell7}.");
+                }
+
+                if (HostPath(host) is null)
+                {
+                    throw new InvalidOperationException($"TXNWATCH_SCRIPT_HOSTS names {host}, which isn't installed here.");
+                }
+
+                hosts.Add(host);
+            }
+
+            return hosts;
+        }
+
         if (HostPath(WindowsPowerShell) is not null)
         {
             hosts.Add(WindowsPowerShell);

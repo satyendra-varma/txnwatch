@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json.Nodes;
+using TxnWatch.UnitTests.Scripts;
 
 namespace TxnWatch.UnitTests.Entra;
 
@@ -10,6 +11,8 @@ namespace TxnWatch.UnitTests.Entra;
 /// tokens with fake IDs and a fake signature. What matters most: it shows the claims and never the token, and when the
 /// input isn't a token it shows nothing of it (it could be a password copied by mistake).
 /// </summary>
+[Trait("Category", "Scripts")]
+[Collection(ScriptProcessTests.Name)]
 public class ShowTokenClaimsScriptTests
 {
     private const string TenantId = "f0000000-0000-4000-8000-000000000001";

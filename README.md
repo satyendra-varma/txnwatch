@@ -260,7 +260,7 @@ so the next successful one can be up to ~40 s away.) The report afterwards: 0 du
 
 ### Tests
 
-1,715 tests: 523 unit test methods, which the runner reports as 1,532 cases because theories run once per input
+1,716 tests: 524 unit test methods, which the runner reports as 1,533 cases because theories run once per input
 (mostly 25 random seeds per scenario), and 122 integration test methods (183 cases). Most integration tests start
 their own Kafka and PostgreSQL containers with Testcontainers, so Docker must be running; they take about 2¼ minutes
 and don't touch the compose stack. The API's integration tests sign their own test tokens, so they never need Entra.

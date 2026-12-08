@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using TxnWatch.UnitTests.Scripts;
 
 namespace TxnWatch.UnitTests.Entra;
 
@@ -12,6 +13,8 @@ namespace TxnWatch.UnitTests.Entra;
 /// another list, empty lists counted as one item.
 /// </para>
 /// </summary>
+[Trait("Category", "Scripts")]
+[Collection(ScriptProcessTests.Name)]
 public class SetupEntraScriptTests
 {
     private const string ApiPath = "/applications/" + FakeTenant.ApiObjectId;

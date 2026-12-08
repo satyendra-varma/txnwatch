@@ -7,7 +7,7 @@ M2 (2026-12-04): TxnWatch.Monitor (group aml-monitor) → PostgreSQL 18. 4 pure 
 
 M3 (2026-12-06): Serilog → Splunk 10.6.2 via HEC (HTTPS, private dev CA, hostname checked; token limited to index txnwatch, created by splunk-init). Splunk configured as code (index 14 d / 1 GB, saved searches, Dashboard Studio dashboard, DLQ alert). One W3C TraceId per transaction: generator Activity → traceparent header → monitor child Activity → every log line, alerts.trace_id and DLQ records. Account ids masked centrally (****1234). Measured: 2-min Splunk outage lost 0 of 1,591 events; 3-min outage with a 1-min retry limit lost 38% of the monitor's logs; a hung HEC is bounded by RequestTimeout (10 s). Root-caused a 25–52 s consumer stall to Splunk's dirty-start index repair saturating the shared disk; fixed with stop_grace_period 2 min. Free licence checked: HEC works; alerts and remote REST login don't. 361 test methods / 1,206 cases. Simplifications: single Splunk, no HEC ack, in-memory buffer only, unencrypted dev CA key, Web UI over HTTP on loopback; one DB-outage test failed once under disk load (cause not established).
 
-M4 (2026-12-07): TxnWatch.Api (Minimal APIs) behind Microsoft Entra ID: `GET /alerts` (filters, paging), `GET /alerts/{id}` (transaction, review, TraceId, a Splunk link to its journey), `POST /alerts/{id}/close` (FalsePositive or Escalated with a reason; exactly one close wins, by a conditional UPDATE; the rest get 409). Plain JwtBearer with explicit validation (RS256, v2 issuer, aud = the API's client id, 2-min skew), delegated scope `Alerts.Access` plus app roles Alerts.Reader / Alerts.Reviewer, fallback policy = signed in + scope. Commands and queries behind a FluentValidation decorator, no MediatR (licence, gate G8); Problem Details with a traceId on every error; who closed an alert comes from the token's oid and name, never the body. The EF model moved to TxnWatch.Persistence; migration AddAlertReview, applied by the Monitor (the API never migrates). Entra set up from one manifest, by a portal guide or by Setup-Entra.ps1 with a read-only -Check (25 OK on the user's directory); tokens decoded locally by Show-TokenClaims.ps1. Seen on the real directory: reader 200; an unassigned admin gets a token without roles and a 403; an unassigned reader is refused at sign-in (AADSTS50105). Found while testing: 400s logged as 500 (fixed: request logging outermost), a trace-id regex ending in $. Before the push (2026-12-08): a sweep for this machine's real values found M3's Splunk HEC token in .env.example; both Splunk values rotated, empty placeholders, and the sweep kept as scripts/Test-NoSecrets.ps1. 645 test methods / 1,715 cases. Simplifications: offset paging, the Monitor's database user, one review per alert (no history), delegated users only (no app-only callers, groups or Conditional Access), dev certificate on loopback.
+M4 (2026-12-07): TxnWatch.Api (Minimal APIs) behind Microsoft Entra ID: `GET /alerts` (filters, paging), `GET /alerts/{id}` (transaction, review, TraceId, a Splunk link to its journey), `POST /alerts/{id}/close` (FalsePositive or Escalated with a reason; exactly one close wins, by a conditional UPDATE; the rest get 409). Plain JwtBearer with explicit validation (RS256, v2 issuer, aud = the API's client id, 2-min skew), delegated scope `Alerts.Access` plus app roles Alerts.Reader / Alerts.Reviewer, fallback policy = signed in + scope. Commands and queries behind a FluentValidation decorator, no MediatR (licence, gate G8); Problem Details with a traceId on every error; who closed an alert comes from the token's oid and name, never the body. The EF model moved to TxnWatch.Persistence; migration AddAlertReview, applied by the Monitor (the API never migrates). Entra set up from one manifest, by a portal guide or by Setup-Entra.ps1 with a read-only -Check (25 OK on the user's directory); tokens decoded locally by Show-TokenClaims.ps1. Seen on the real directory: reader 200; an unassigned admin gets a token without roles and a 403; an unassigned reader is refused at sign-in (AADSTS50105). Found while testing: 400s logged as 500 (fixed: request logging outermost), a trace-id regex ending in $. Before the push (2026-12-08): a sweep for this machine's real values found M3's Splunk HEC token in .env.example; both Splunk values rotated, empty placeholders, and the sweep kept as scripts/Test-NoSecrets.ps1. Its first CI run caught a Windows-only assumption in the script tests' fake az (fixed; a windows-latest job now runs the script tests under Windows PowerShell 5.1). 646 test methods / 1,716 cases. Simplifications: offset paging, the Monitor's database user, one review per alert (no history), delegated users only (no app-only callers, groups or Conditional Access), dev certificate on loopback.
 
 - [Kafka for a RabbitMQ user](#kafka-for-a-rabbitmq-user)
 - [Consuming, for a RabbitMQ/MassTransit user](#consuming-for-a-rabbitmqmasstransit-user)
@@ -2291,13 +2291,13 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
 
 ## Tests and CI
 
-- **Size, counted honestly:** **645 test methods** (523 unit, 122 integration). Some are xUnit theories that run once
-  per input, so they expand to **1,715 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
+- **Size, counted honestly:** **646 test methods** (524 unit, 122 integration). Some are xUnit theories that run once
+  per input, so they expand to **1,716 cases**. 600 of those cases come from just 10 methods that sweep 25 random seeds
   through the scenario builder; the case count mostly measures seeds, not separate behaviours. M2 ended at 247
   methods / 1,000 cases; M3 added 114 methods / 206 cases, most of them under `Observability/` (agent B, and
-  commit 9's fixes and agent C's review). M4 added 284 methods / 509 cases: the API (114 unit methods, 113
-  integration, mostly sub-agent B), the Entra manifest and scripts (33), the secrets sweep and a parse check for
-  every script (10), the model's move to `TxnWatch.Persistence`
+  commit 9's fixes and agent C's review). M4 added 285 methods / 510 cases: the API (114 unit methods, 113
+  integration, mostly sub-agent B), the Entra manifest and scripts (33), the secrets sweep, a parse check for
+  every script and a check of the fake `az` (11), the model's move to `TxnWatch.Persistence`
   with its review columns, and token and email masking.
 
   | Test class | Methods | Cases | What it covers |
@@ -2364,6 +2364,7 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
   | **Scripts (M4, before the push)** | | | |
   | `TestNoSecretsScriptTests` | 8 | 8 | the real `Test-NoSecrets.ps1` on a throwaway repository with fake values: found by label and place in a file, an older commit, a commit message (the reader's object ID from the fake `az`), an untracked file, staged changes, and by a GUID's first 8 hex digits; a commit outside the branch only with `-AllHistory`; an ignored file never; `POSTGRES_PASSWORD` not searched; an unlisted user-secret searched by its key name; no `az` sign-in → its values SKIPPED, exit 0; not a repository or a bad range → exit 2; no value, or part of one, in any output |
   | `ScriptSyntaxTests` | 2 | 2 | every `.ps1` under `scripts/` parses without errors; the check catches a drive-qualified variable in a string (`"$EnvFile: …"`) |
+  | `FakeAzTests` | 1 | 1 | the fake `az` the script tests load: the `az` a script finds is the function, the first `az` program on PATH is a stub that exits 99, the real CLI gets an empty config folder, and git is still found ([lesson](#lesson-m4-ci-caught-a-windows-only-assumption-that-only-windows-had-tested)) |
   | **API (M4)** | | | |
   | `AuthorizationPolicyTests` | 5 | 23 | every policy requires the scope; a matrix of scope × roles: each user gets exactly what they grant; no identity, or one without an authentication type, gets nothing; the fallback policy is set |
   | `EntraOptionsTests` | 11 | 27 | ids must be real GUIDs (a placeholder fails with the setup hint, not echoed); the docs client id is required in Development only; the instance is an absolute https URL; the derived issuer and metadata URLs; every problem reported at once |
@@ -2397,7 +2398,7 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
   | `HostSetupTests` | 6 | 6 | the API's own content root and appsettings, not the Monitor's; no appsettings.Development.json in Testing; the Splunk sink off in every test host, whatever this machine's secrets hold; the API never applies migrations |
   | `ApiLoggingTests` | 10 | 10 | after a close, a 409, a 403 and a rejected token, no log event holds a token, its payload, a name, an email or the close reason; the request line carries the oid (not the name) and the TraceId, no query string or headers, and no oid when anonymous; `AlertClosed` carries the alert's TraceId and the reason's length; rejected tokens by failure type; a 400 is logged as a 400 at Information, without the exception or the input |
   | `RealEntraTokenTests` | 3 | 3 | optional, against your running API with real tokens (skipped without them): 401 without a token; the reader lists but can't close (403); the reviewer lists and passes authorization on a close of a random id (404), changing nothing |
-  | **Total** | **645** | **1,715** | 5 of them skipped without their flag or tokens, as in CI |
+  | **Total** | **646** | **1,716** | 5 of them skipped without their flag or tokens, as in CI |
 
 - **Unit test design (xUnit v3, plain `Assert`):**
   - Rule tests assert **literal** thresholds, deliberately not `AmlThresholds`. If someone edits a constant, the
@@ -2432,10 +2433,13 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
     is the real validator saying no. Real Entra can't be signed into from a test (the test users have MFA).
   - **The real-token test** (`RealEntraTokenTests`, 3 tests) runs against the API you started, with the reader's and
     the reviewer's real tokens from environment variables. Without them it reports itself skipped, as in CI.
-- **Script tests (M4):** `SetupEntraScriptTests`, `ShowTokenClaimsScriptTests`, `TestNoSecretsScriptTests` and
-  `ScriptSyntaxTests` run the real PowerShell scripts (`Setup-Entra.ps1` and `Test-NoSecrets.ps1` against a fake `az`
-  that replays recorded JSON with fake GUIDs), on Windows PowerShell 5.1 here
-  (pwsh isn't installed) and on pwsh in CI (ubuntu has only pwsh).
+- **Script tests (M4):** `SetupEntraScriptTests`, `ShowTokenClaimsScriptTests`, `TestNoSecretsScriptTests`,
+  `ScriptSyntaxTests` and `FakeAzTests` run the real PowerShell scripts (`Setup-Entra.ps1` and `Test-NoSecrets.ps1`
+  against a fake `az` that replays recorded JSON with fake GUIDs) in every PowerShell they find: Windows PowerShell
+  5.1 here (pwsh isn't installed), pwsh on ubuntu in CI, and 5.1 only in CI's Windows job
+  (`TXNWATCH_SCRIPT_HOSTS=powershell`). They carry the trait `Category=Scripts` and share the xUnit collection
+  `ScriptProcessTests`, which runs without parallelisation after everything else
+  ([why](#lesson-m4-ci-caught-a-windows-only-assumption-that-only-windows-had-tested)).
 - **The Splunk end-to-end tests use the running compose Splunk (a deliberate deviation from the brief, which asked
   for a test container):** a second Splunk would need another ~2 GB of RAM on a 16 GB laptop that already runs
   Kafka, Kafka UI, PostgreSQL and Splunk, and minutes to start. So the tests skip themselves unless
@@ -2444,11 +2448,50 @@ The health endpoints and the Development docs page are `AllowAnonymous`, so step
   (the dashboard and saved searches don't count them). Splunk has no image small enough for CI, which is the other
   reason they don't run there.
 - **No FluentAssertions:** v8+ is commercially licensed. License hygiene matters at a bank, and plain asserts are enough.
-- **CI (`.github/workflows/ci.yml`):** on push to `main` and on PRs, on `ubuntu-latest` (free for public repos, Docker
-  preinstalled, so the Testcontainers tests run too). It runs restore → build (Release) → test. Least-privilege
+- **CI (`.github/workflows/ci.yml`):** on push to `main` and on PRs, two jobs. `build-and-test` on `ubuntu-latest`
+  (free for public repos, Docker preinstalled, so the Testcontainers tests run too) runs restore → build (Release) →
+  test. `script-tests-windows-powershell` on `windows-latest` (M4) builds the unit tests and runs only the script
+  tests (trait `Category=Scripts`, 30 cases) under Windows PowerShell 5.1: no Docker, no integration tests. Least-privilege
   `contents: read`. Actions are **pinned to commit SHAs** with the version in a comment: a tag can be moved to
   malicious code, a SHA can't. Dependabot will keep them current in M7 (plan). CodeQL also waits for M7. The Splunk
   end-to-end tests report themselves skipped there.
+
+### Lesson (M4): CI caught a Windows-only assumption that only Windows had tested
+- **What happened:** M4's first CI run failed 6 unit tests on ubuntu (1,704 passed, 5 skipped). All six were
+  `TestNoSecretsScriptTests` under pwsh, each printing "CANNOT RUN: git is not on PATH.". The Setup-Entra,
+  Show-TokenClaims and syntax tests passed there.
+- **Reproduced before fixing:** the unit tests in `mcr.microsoft.com/dotnet/sdk:10.0.404` (pwsh 7.6, git 2.43, no git
+  identity, like a fresh runner), the repo mounted read-only and copied in. Without an `az`: 1,532 of 1,532 green.
+  With a dummy `/usr/bin/az`, where GitHub's ubuntu runners have the Azure CLI: exactly the 6 CI failures, same
+  message.
+- **Cause:** not the script, but its test harness. `FakeAz.ps1` (the fake `az` that came from the Setup-Entra harness)
+  removed every PATH folder holding an `az`, so the real CLI couldn't run. On Windows that folder is the Azure CLI's
+  own. On the ubuntu runner it's `/usr/bin`, and git went with it. The Setup-Entra tests never start git;
+  Test-NoSecrets is the first script test that does. The script itself had no Windows-only assumption: git through
+  `Process`, `[IO.Path]::PathSeparator`, `APPDATA` or else `~/.microsoft/usersecrets`.
+- **Fix:** the same protection by other means. A stub `az` that exits 99 goes first on PATH (`az.cmd` on Windows, an
+  executable `az` elsewhere), the `az` function still answers, the real CLI gets an empty config folder, and nothing
+  is removed from PATH. `FakeAzTests` checks it in each host. Both layouts in the container: 1,533 of 1,533.
+- **The other half: Windows PowerShell 5.1 in CI.** CI ran the scripts only in pwsh 7, while they're used in Windows
+  PowerShell 5.1, where most of M4's script bugs came from: one-item Graph lists, the BOM `Set-SplunkDevSecrets.ps1`
+  piped to `dotnet user-secrets`, and `"$EnvFile:"`. So a second job, `script-tests-windows-powershell` on
+  `windows-latest`, runs the 30 script tests under 5.1 and nothing else (no Docker). `TXNWATCH_SCRIPT_HOSTS=powershell`
+  makes 5.1 the only host. A host it names that isn't installed fails every script test instead of skipping them:
+  checked here by naming pwsh. The ubuntu job is unchanged.
+- **Found on the way:** after the fix, the full unit run on this laptop failed
+  `HecTlsAndMaskingTests.ACertificateFromTheTrustedCa_IssuedForAnotherHost_IsRefused` 5 runs in a row, and
+  `SplunkSinkNeverBlocksTests.Shutdown_IsBounded_WhenTheHecEndpointHangs(TlsHandshake)` once. The TLS handshake
+  outlasted the sink's 5-second connect timeout, so the expected name-mismatch refusal became a timeout. It passed
+  alone (4 of 4) and with the script tests left out (3 of 3), so the cause is the load the script tests bring: about
+  25 Windows PowerShell processes and dozens of git processes within seconds. Which resource ran out (CPU, or thread
+  pool threads held by `Process.Start`) wasn't established. The script tests now share the xUnit collection
+  `ScriptProcessTests`, without parallelisation, which xUnit runs after every parallel test: 3 of 3 full runs green,
+  and no assertion changed. Cost: the unit run takes about 43 s instead of 24 s.
+- **The lesson:** the test environment is code too, and it carried the assumption (az has a folder of its own). Run
+  script tests where the scripts run (Windows PowerShell 5.1) and where CI runs (pwsh on Linux). A Linux container
+  reproduces the CI job in minutes, which beats reading its log. And tests that start many processes can break
+  timing-sensitive ones in the same run, so they run apart.
+- **Simplification:** pwsh 7 on Windows isn't tested anywhere (not installed here; the Windows job runs 5.1 only).
 
 ---
 
@@ -2535,7 +2578,7 @@ against their real directory and their running API; the rest are mine:
 | The reviewer's token, decoded locally (user, 2026-12-08) | `Show-TokenClaims.ps1`: `roles` = `[Alerts.Reviewer]` |
 | Pre-push sweep (2026-12-08) | the HEC token from M3 found in `.env.example` (public since `1b28e8d`): both Splunk values rotated, 11 of 11 checks ([follow-up](#follow-up-2026-12-08-both-values-rotated-after-the-m4-pre-push-sweep)); then `Test-NoSecrets.ps1`, `main..m4-entra` and `-AllHistory`: clean ([entry](#verified-and-tested)) |
 | **Not checked on this machine** | `RealEntraTokenTests` (needs the user's tokens in environment variables); the API's events in Splunk (Splunk wasn't running during the M4 checks: plan verification 5 skipped) |
-| `dotnet test` | 1,705 cases at commit 8: 1,700 passed, 5 skipped (the 2 Splunk e2e tests and the 3 real-token tests), 0 warnings; unit 1,522 in about 16 s, integration 183 in about 2¼ minutes. At the end (2026-12-08, with the script tests): 1,715 cases, 1,710 passed, the same 5 skipped, 0 warnings; unit 1,532 in about 21 s, integration 183 in about 2¾ minutes |
+| `dotnet test` | 1,705 cases at commit 8: 1,700 passed, 5 skipped (the 2 Splunk e2e tests and the 3 real-token tests), 0 warnings; unit 1,522 in about 16 s, integration 183 in about 2¼ minutes. At the end (2026-12-08, with the script tests): 1,715 cases, 1,710 passed, the same 5 skipped, 0 warnings; unit 1,532 in about 21 s, integration 183 in about 2¾ minutes. After the CI fix: 1,716 cases, 1,711 passed, the same 5 skipped, 0 failed; unit 1,533 in about 49 s (the script tests now run after the rest), integration 183 in about 2 minutes. The unit tests in the Linux SDK container (pwsh 7.6): 1,533 of 1,533, with and without an `az` in `/usr/bin` |
 
 ---
 

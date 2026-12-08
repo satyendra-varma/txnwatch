@@ -13,6 +13,8 @@ namespace TxnWatch.UnitTests.Scripts;
 /// outside the branch, and an ignored file (which must not count). What matters most: it reports labels and places,
 /// and never a value.
 /// </summary>
+[Trait("Category", "Scripts")]
+[Collection(ScriptProcessTests.Name)]
 public class TestNoSecretsScriptTests
 {
     private const string TenantId = "f1000001-0000-4000-8000-000000000001";

@@ -10,6 +10,8 @@ namespace TxnWatch.UnitTests.Scripts;
 /// show a syntax error only when someone runs it: "throw "... $EnvFile: ..."" reads as a drive-qualified variable,
 /// a parse error the whole script dies of.
 /// </summary>
+[Trait("Category", "Scripts")]
+[Collection(ScriptProcessTests.Name)]
 public class ScriptSyntaxTests
 {
     public static TheoryData<string> Hosts() => SetupEntraRuns.Hosts();

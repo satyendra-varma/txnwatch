@@ -5,15 +5,28 @@ Nothing leaves the machine:
     --url https://graph.microsoft.com/v1.0<path>' answers "get"."<path>", the path percent-decoded; a GET it has no
     answer for is a 404, or an empty list for a $filter query. Any other command fails.
   - Writes (POST, PATCH, DELETE) are recorded in $global:FakeAzWrites with their exact JSON body and not applied.
-  - Belt and braces, in case the function were ever not the az a script finds: the real Azure CLI is taken off PATH
-    and pointed at an empty config folder, so it would find no login.
+  - Belt and braces, in case the function were ever not the az a script finds: a stub az that only fails goes first
+    on PATH, and the real Azure CLI is pointed at an empty config folder, so even it would find no login.
+    Not by taking az's folder off PATH, as this file did first: on Linux that folder is /usr/bin, and git went with it
+    (CI on ubuntu: "git is not on PATH"; BUILD_NOTES, "CI caught a Windows-only assumption").
+The stub lives in a new folder beside -Answers, which the test deletes with its own temp folder.
 Used by Entra/SetupEntraHarness.ps1 and Scripts/TestNoSecretsHarness.ps1.
 #>
 param([Parameter(Mandatory)][string]$Answers)
 
-$env:PATH = [string]::Join([IO.Path]::PathSeparator, @($env:PATH -split [regex]::Escape([string][IO.Path]::PathSeparator) |
-            Where-Object { ($_ -ne '') -and -not (Test-Path -LiteralPath (Join-Path $_ 'az.cmd')) -and -not (Test-Path -LiteralPath (Join-Path $_ 'az')) }))
-$env:AZURE_CONFIG_DIR = Join-Path ([IO.Path]::GetTempPath()) ('txnwatch-fake-az-' + [guid]::NewGuid().ToString('N'))
+$fakeAzHome = Join-Path (Split-Path -Parent $Answers) ('fake-az-' + [guid]::NewGuid().ToString('N'))
+$stubBin = Join-Path $fakeAzHome 'bin'
+[void][IO.Directory]::CreateDirectory($stubBin)
+if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+    [IO.File]::WriteAllText((Join-Path $stubBin 'az.cmd'), "@echo fake az stub: the real az must not run in a test 1>&2`r`n@exit /b 99`r`n")
+}
+else {
+    $stub = Join-Path $stubBin 'az'
+    [IO.File]::WriteAllText($stub, "#!/bin/sh`necho 'fake az stub: the real az must not run in a test' >&2`nexit 99`n")
+    [IO.File]::SetUnixFileMode($stub, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+}
+$env:PATH = $stubBin + [IO.Path]::PathSeparator + $env:PATH
+$env:AZURE_CONFIG_DIR = Join-Path $fakeAzHome 'azure-config'
 
 $global:FakeAz = Get-Content -LiteralPath $Answers -Raw -Encoding UTF8 | ConvertFrom-Json
 $global:FakeAzWrites = New-Object System.Collections.ArrayList

@@ -108,7 +108,7 @@ Learning demo: .NET 10 AML transaction monitoring with Kafka. I'm preparing for 
 
 \## Status (2026-12-08)
 
-\- M1, M2 and M3 are merged to main. M4 complete and verified live; M5 next. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is on branch `m4-entra`: commits 0–8, then the Splunk rotation and `Test-NoSecrets.ps1` with the live checks. Not pushed, not merged. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,715 tests (645 methods); 5 skip without Splunk or real tokens. Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
+\- M1, M2 and M3 are merged to main. M4 complete and verified live; M5 next. M4 (TxnWatch.Api behind Entra ID: list, view and close alerts) is on branch `m4-entra`: commits 0–8, then the Splunk rotation, `Test-NoSecrets.ps1` with the live checks, and the CI fix (the fake az took /usr/bin off PATH on Linux). You pushed the branch and opened the PR; the CI-fix commit is local until you push it. Not merged. docs/plans/M4-plan.md is the plan; results and decisions are in BUILD_NOTES. 1,716 tests (646 methods); 5 skip without Splunk or real tokens. CI has two jobs: ubuntu (everything, pwsh) and windows-latest (the script tests only, trait Category=Scripts, under Windows PowerShell 5.1). Next per BUILD_NOTES "Not built yet": M5, after you merge M4.
 
 \- Splunk's admin password and HEC token were rotated on 2026-12-08 (the old ones were public in `.env.example` since M3): the new values are only in your `.env` and user-secrets. An app started before the rotation still sends the old token and gets 403 until it restarts. `.env.example` now leaves both empty (README, "Start it").
 
